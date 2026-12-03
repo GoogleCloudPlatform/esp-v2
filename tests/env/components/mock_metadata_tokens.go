@@ -14,11 +14,40 @@
 
 package components
 
+import (
+	"encoding/json"
+	"fmt"
+)
+
 const (
 	// FakeIdentityToken is the default identity token returned by the mock
-	// metadata server.
+	// metadata server at util.IdentityTokenPath.
 	FakeIdentityToken = fakeIdentityToken
 	// FakeBearerAuthHeader is the Authorization header value carrying
-	// FakeIdentityToken.
+	// FakeIdentityToken. Note that fakeToken (served at util.AccessTokenPath)
+	// uses the same default mock token value; prefer FakeAccessBearerAuthHeader
+	// when asserting outbound Service Control access token headers.
 	FakeBearerAuthHeader = "Bearer " + fakeIdentityToken
 )
+
+// FakeAccessBearerAuthHeader is the Authorization header value derived from the
+// mock metadata server's default access token JSON (fakeToken).
+var FakeAccessBearerAuthHeader = mustParseFakeAccessBearerAuthHeader()
+
+func mustParseFakeAccessBearerAuthHeader() string {
+	var payload struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+	}
+	if err := json.Unmarshal([]byte(fakeToken), &payload); err != nil {
+		panic(fmt.Sprintf("failed to parse mock metadata fakeToken: %v", err))
+	}
+	return payload.TokenType + " " + payload.AccessToken
+}
+
+// Close shuts down the underlying HTTP test server if started.
+func (m *MockMetadataServer) Close() {
+	if m.s != nil {
+		m.s.Close()
+	}
+}

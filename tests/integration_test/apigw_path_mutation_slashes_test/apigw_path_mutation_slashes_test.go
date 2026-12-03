@@ -36,9 +36,7 @@ var sharedExactEnv *env.TestEnv
 // TestMain runs the package tests and tears down the shared test environment.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedExactEnv != nil {
-		sharedExactEnv.TearDown(nil)
-	}
+	env.TearDownAll(nil, sharedExactEnv)
 	os.Exit(code)
 }
 
@@ -159,6 +157,12 @@ func TestRedundantSlashesMerging(t *testing.T) {
 			wantInBody: `"RequestURI": "/v1/users/profile"`,
 		},
 		{
+			name:       "leading_double_slash_with_escaped_slash_unmatched",
+			rawPath:    "//v1/users%2Fprofile",
+			wantStatus: http.StatusNotFound,
+			wantInBody: "The current request is not defined by this API.",
+		},
+		{
 			name:       "redundant_slashes_unmatched",
 			rawPath:    "/v1//users///other",
 			wantStatus: http.StatusNotFound,
@@ -241,11 +245,12 @@ func TestTrailingSlashExactRoute(t *testing.T) {
 // whereas an unescaped slash fails route matching.
 func TestSingleWildcardRouteEscapedSlashes(t *testing.T) {
 	if sharedExactEnv != nil {
-		sharedExactEnv.TearDown(t)
+		env.TearDownAll(t, sharedExactEnv)
 		sharedExactEnv = nil
 	}
 	s := env.NewTestEnv(platform.TestAPIGWPathMutationSlashes, platform.EchoSidecar)
 	defer s.TearDown(t)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.EnableEchoServerRootPathHandler()
 
 	const svc = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
@@ -311,6 +316,7 @@ func setupSlashesExactEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWPathMutationSlashes, platform.EchoSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.EnableEchoServerRootPathHandler()
 
 	const svc = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"

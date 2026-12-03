@@ -18,6 +18,7 @@
 package apigw_transcoding_stream_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,7 +26,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -47,12 +47,7 @@ var (
 // TestMain runs the test suite and tears down shared test environments.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedEchoEnv != nil {
-		sharedEchoEnv.TearDown(nil)
-	}
-	if sharedInteropEnv != nil {
-		sharedInteropEnv.TearDown(nil)
-	}
+	tearDownStreamSharedEnvs(nil)
 	os.Exit(code)
 }
 
@@ -137,12 +132,8 @@ func TestMultiSegmentWildcardTranscodingServerStreaming(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("POST /v1/serverstream/server/sub status = %d, err = %v, want %d (body: %q)", status, err, http.StatusOK, body)
 	}
-	var msgs []map[string]any
-	if err := json.Unmarshal([]byte(body), &msgs); err != nil {
-		t.Fatalf("json.Unmarshal(POST /v1/serverstream/server/sub body %q) failed: %v", body, err)
-	}
-	if len(msgs) != 3 {
-		t.Errorf("POST /v1/serverstream/server/sub message count = %d, want 3 (body: %q)", len(msgs), body)
+	if err := verifyStreamedPayloadSizes(body, []int{3, 5, 7}); err != nil {
+		t.Errorf("POST /v1/serverstream/server/sub payload mismatch: %v (body: %q)", err, body)
 	}
 }
 
@@ -158,12 +149,8 @@ func TestMultiSegmentWildcardTranscodingBidiStreaming(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("POST /v1/bidistream/bidi/x/y/z status = %d, err = %v, want %d (body: %q)", status, err, http.StatusOK, body)
 	}
-	var msgs []map[string]any
-	if err := json.Unmarshal([]byte(body), &msgs); err != nil {
-		t.Fatalf("json.Unmarshal(POST /v1/bidistream/bidi/x/y/z body %q) failed: %v", body, err)
-	}
-	if len(msgs) != 2 {
-		t.Errorf("POST /v1/bidistream/bidi/x/y/z message count = %d, want 2 (body: %q)", len(msgs), body)
+	if err := verifyStreamedPayloadSizes(body, []int{4, 6}); err != nil {
+		t.Errorf("POST /v1/bidistream/bidi/x/y/z payload mismatch: %v (body: %q)", err, body)
 	}
 }
 
@@ -198,12 +185,8 @@ func TestExactTranscodingServerStreaming(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("POST /v1/serverstream status = %d, err = %v, want %d (body: %q)", status, err, http.StatusOK, body)
 	}
-	var msgs []map[string]any
-	if err := json.Unmarshal([]byte(body), &msgs); err != nil {
-		t.Fatalf("json.Unmarshal(POST /v1/serverstream body %q) failed: %v", body, err)
-	}
-	if len(msgs) != 4 {
-		t.Errorf("POST /v1/serverstream message count = %d, want 4 (body: %q)", len(msgs), body)
+	if err := verifyStreamedPayloadSizes(body, []int{2, 4, 6, 8}); err != nil {
+		t.Errorf("POST /v1/serverstream payload mismatch: %v (body: %q)", err, body)
 	}
 }
 
@@ -220,33 +203,32 @@ func TestExactTranscodingBidiStreaming(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("POST /v1/bidistream status = %d, err = %v, want %d (body: %q)", status, err, http.StatusOK, body)
 	}
-	var msgs []map[string]any
-	if err := json.Unmarshal([]byte(body), &msgs); err != nil {
-		t.Fatalf("json.Unmarshal(POST /v1/bidistream body %q) failed: %v", body, err)
+	if err := verifyStreamedPayloadSizes(body, []int{3, 5, 7}); err != nil {
+		t.Errorf("POST /v1/bidistream payload mismatch: %v (body: %q)", err, body)
 	}
-	if len(msgs) != 3 {
-		t.Errorf("POST /v1/bidistream message count = %d, want 3 (body: %q)", len(msgs), body)
+}
+
+func tearDownStreamSharedEnvs(t *testing.T) {
+	if t != nil {
+		t.Helper()
 	}
+	envs := []*env.TestEnv{sharedEchoEnv, sharedInteropEnv}
+	sharedEchoEnv = nil
+	sharedInteropEnv = nil
+	env.TearDownAll(t, envs...)
 }
 
 func setupEchoStreamEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
-	if sharedInteropEnv != nil {
-		sharedInteropEnv.TearDown(t)
-		sharedInteropEnv = nil
-	}
 	if sharedEchoEnv != nil {
 		return sharedEchoEnv
 	}
+	tearDownStreamSharedEnvs(t)
 
 	s := env.NewTestEnv(platform.TestAPIGWTranscodingStream, platform.EchoSidecar)
-	s.AppendAPIs([]*apipb.Api{
-		{
-			Name: "1.echo_api_endpoints_cloudesf_testing_cloud_goog",
-			Methods: []*apipb.Method{
-				{Name: "EchoStream"},
-			},
-		},
+	s.ServiceControlServer.SetDiscardRequests(true)
+	s.AppendAPIMethods([]*apipb.Method{
+		{Name: "EchoStream"},
 	})
 	s.AppendHttpRules([]*annotationspb.HttpRule{
 		{
@@ -276,15 +258,13 @@ func setupEchoStreamEnv(t *testing.T) *env.TestEnv {
 
 func setupInteropTranscodingStreamEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
-	if sharedEchoEnv != nil {
-		sharedEchoEnv.TearDown(t)
-		sharedEchoEnv = nil
-	}
 	if sharedInteropEnv != nil {
 		return sharedInteropEnv
 	}
+	tearDownStreamSharedEnvs(t)
 
 	s := env.NewTestEnv(platform.TestAPIGWTranscodingStream, platform.GrpcInteropSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.AppendHttpRules([]*annotationspb.HttpRule{
 		{
 			Selector: "grpc.testing.TestService.StreamingInputCall",
@@ -328,6 +308,33 @@ func setupInteropTranscodingStreamEnv(t *testing.T) *env.TestEnv {
 	return sharedInteropEnv
 }
 
+type streamingOutputCallResponseJSON struct {
+	Payload *struct {
+		Body []byte `json:"body"`
+	} `json:"payload"`
+}
+
+func verifyStreamedPayloadSizes(body string, wantSizes []int) error {
+	var msgs []streamingOutputCallResponseJSON
+	if err := json.Unmarshal([]byte(body), &msgs); err != nil {
+		return fmt.Errorf("json.Unmarshal failed: %w", err)
+	}
+	if len(msgs) != len(wantSizes) {
+		return fmt.Errorf("message count = %d, want %d", len(msgs), len(wantSizes))
+	}
+	for i, wantSize := range wantSizes {
+		if msgs[i].Payload == nil {
+			return fmt.Errorf("message[%d] payload is nil, want %d zero bytes", i, wantSize)
+		}
+		gotBody := msgs[i].Payload.Body
+		wantBody := make([]byte, wantSize)
+		if !bytes.Equal(gotBody, wantBody) {
+			return fmt.Errorf("message[%d] payload body = %x (len %d), want %d zero bytes", i, gotBody, len(gotBody), wantSize)
+		}
+	}
+	return nil
+}
+
 func doChunkedPostJSON(ctx context.Context, targetURL string, chunks []string) (int, string, error) {
 	pr, pw := io.Pipe()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, pr)
@@ -339,46 +346,60 @@ func doChunkedPostJSON(ctx context.Context, targetURL string, chunks []string) (
 	req.Header.Set("Content-Type", "application/json")
 	req.TransferEncoding = []string{"chunked"}
 
-	var wg sync.WaitGroup
-	var writeErr error
-	wg.Add(1)
+	writeDone := make(chan error, 1)
 	go func() {
-		defer wg.Done()
 		for i, c := range chunks {
 			if i > 0 {
 				select {
 				case <-ctx.Done():
 					_ = pw.CloseWithError(ctx.Err())
-					writeErr = ctx.Err()
+					writeDone <- ctx.Err()
 					return
 				case <-time.After(5 * time.Millisecond):
 				}
 			}
 			if _, err := pw.Write([]byte(c)); err != nil {
 				_ = pw.CloseWithError(err)
-				writeErr = err
+				writeDone <- err
 				return
 			}
 		}
-		if err := pw.Close(); err != nil {
-			writeErr = err
-		}
+		writeDone <- pw.Close()
 	}()
-	defer wg.Wait()
-	defer pr.Close()
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
+		_ = pr.Close()
+		<-writeDone
 		return 0, "", fmt.Errorf("chunked POST %q: %w", targetURL, err)
 	}
-	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	// For early non-2xx responses, unblock any remaining pipe writes without
+	// letting an expected io.ErrClosedPipe mask the server status and body.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		_ = pr.Close()
+		<-writeDone
+		if readErr != nil {
+			return resp.StatusCode, "", fmt.Errorf("reading chunked POST %q response: %w", targetURL, readErr)
+		}
+		return resp.StatusCode, string(body), nil
+	}
+
+	var writeErr error
+	select {
+	case writeErr = <-writeDone:
+	case <-ctx.Done():
+		_ = pr.Close()
+		writeErr = <-writeDone
+	}
 	_ = pr.Close()
-	wg.Wait()
-	if err != nil {
-		return resp.StatusCode, "", fmt.Errorf("reading chunked POST %q response: %w", targetURL, err)
+
+	if readErr != nil {
+		return resp.StatusCode, "", fmt.Errorf("reading chunked POST %q response: %w", targetURL, readErr)
 	}
 	if writeErr != nil {
 		return resp.StatusCode, string(body), fmt.Errorf("writing chunked POST %q body: %w", targetURL, writeErr)

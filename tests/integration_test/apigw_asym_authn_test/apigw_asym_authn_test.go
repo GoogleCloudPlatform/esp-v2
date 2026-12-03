@@ -161,6 +161,7 @@ func setupAsymAuthnEnv(t *testing.T) *env.TestEnv {
 		return sharedAsymAuthnEnv
 	}
 	s := env.NewTestEnv(platform.TestAPIGWAsymAuthn, platform.EchoSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.EnableEchoServerRootPathHandler()
 
 	s.AppendAPIMethods([]*apipb.Method{

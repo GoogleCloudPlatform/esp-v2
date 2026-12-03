@@ -15,6 +15,7 @@
 package env
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -238,24 +239,26 @@ func (e *TestEnv) OverrideQuota(quota *confpb.Quota) {
 	e.fakeServiceConfig.Quota = quota
 }
 
-// AppendHttpRules appends Service.Http.Rules, merging rules with an existing
-// Selector into AdditionalBindings (or replacing when the new rule explicitly
-// specifies AdditionalBindings) so grpc_json_transcoder sees a single HttpRule
-// per Selector.
+// AppendHttpRules appends Service.Http.Rules, merging rules that share an
+// existing Selector into existing.AdditionalBindings (including both the
+// incoming rule's primary pattern and any AdditionalBindings) so
+// grpc_json_transcoder sees a single HttpRule per Selector.
 func (e *TestEnv) AppendHttpRules(rules []*annotationspb.HttpRule) {
+	if e.fakeServiceConfig.Http == nil {
+		e.fakeServiceConfig.Http = &annotationspb.Http{}
+	}
 	for _, r := range rules {
 		merged := false
-		for i, existing := range e.fakeServiceConfig.Http.Rules {
+		for _, existing := range e.fakeServiceConfig.Http.Rules {
 			if existing.GetSelector() == r.GetSelector() {
-				if len(r.GetAdditionalBindings()) > 0 {
-					e.fakeServiceConfig.Http.Rules[i] = r
-				} else {
+				if r.GetPattern() != nil {
 					existing.AdditionalBindings = append(existing.AdditionalBindings, &annotationspb.HttpRule{
 						Pattern:      r.GetPattern(),
 						Body:         r.GetBody(),
 						ResponseBody: r.GetResponseBody(),
 					})
 				}
+				existing.AdditionalBindings = append(existing.AdditionalBindings, r.GetAdditionalBindings()...)
 				merged = true
 				break
 			}
@@ -673,37 +676,37 @@ func (e *TestEnv) StopBackendServer() error {
 	return retErr
 }
 
-// TearDown shuts down the servers and verifies teardown invariants.
-// When t is nil (for example, in TestMain), all child processes are stopped
-// before failing fatally on any invariant violation.
-func (e *TestEnv) TearDown(t *testing.T) {
+// TearDownErr shuts down all servers and mock HTTP listeners unconditionally
+// and returns any teardown invariant errors without calling t.Error or
+// glog.Fatalf.
+func (e *TestEnv) TearDownErr() error {
 	glog.Infof("start tearing down...")
 
-	var invariantErrs []string
+	var invariantErrs []error
 
 	// Run all health checks. If they fail, our test causes a server to crash.
 	if !e.skipHealthChecks {
 		if err := e.healthRegistry.RunAllHealthChecks(); err != nil {
-			invariantErrs = append(invariantErrs, fmt.Sprintf("health check failure during teardown: %v", err))
+			invariantErrs = append(invariantErrs, fmt.Errorf("health check failure during teardown: %w", err))
 		}
 	}
 
 	// Verify invariants in statistics.
 	if e.StatsVerifier != nil {
 		if err := e.StatsVerifier.VerifyInvariants(); err != nil {
-			invariantErrs = append(invariantErrs, fmt.Sprintf("error verifying stats invariants: %v", err))
+			invariantErrs = append(invariantErrs, fmt.Errorf("error verifying stats invariants: %w", err))
 		}
 	}
 
 	// Verify invariants in tracing.
 	if e.FakeStackdriverServer != nil {
 		if err := e.FakeStackdriverServer.VerifyInvariants(); err != nil {
-			invariantErrs = append(invariantErrs, fmt.Sprintf("error verifying tracing invariants: %v", err))
+			invariantErrs = append(invariantErrs, fmt.Errorf("error verifying tracing invariants: %w", err))
 		}
 	}
 
-	// Tear down servers unconditionally before reporting fatal errors so child
-	// processes are never leaked when t is nil.
+	// Tear down child processes before closing mock HTTP servers so Envoy and
+	// ConfigManager do not hit closed listeners during shutdown.
 	if e.FakeJwtService != nil {
 		e.FakeJwtService.TearDown()
 	}
@@ -744,15 +747,61 @@ func (e *TestEnv) TearDown(t *testing.T) {
 		e.FakeStackdriverServer.StopAndWait()
 	}
 
+	if e.MockMetadataServer != nil {
+		e.MockMetadataServer.Close()
+	}
+	if e.MockIamServer != nil {
+		e.MockIamServer.Close()
+	}
+	if e.MockServiceManagementServer != nil {
+		e.MockServiceManagementServer.Close()
+	}
+	if e.ServiceControlServer != nil {
+		e.ServiceControlServer.Close()
+	}
+
 	glog.Infof("finish tearing down...")
 
-	if len(invariantErrs) > 0 {
+	return errors.Join(invariantErrs...)
+}
+
+// TearDown shuts down the servers and verifies teardown invariants.
+// When t is nil (for example, in TestMain), all components are stopped before
+// failing fatally on any invariant violation. Prefer TearDownAll when tearing
+// down multiple shared environments so all siblings are cleaned up before
+// failing.
+func (e *TestEnv) TearDown(t *testing.T) {
+	if err := e.TearDownErr(); err != nil {
 		if t != nil {
-			for _, msg := range invariantErrs {
-				t.Error(msg)
-			}
+			t.Error(err)
 		} else {
-			glog.Fatalf("teardown failed: %s", strings.Join(invariantErrs, "; "))
+			glog.Fatalf("teardown failed: %v", err)
+		}
+	}
+}
+
+// TearDownAll tears down every non-nil TestEnv in envs before reporting any
+// accumulated invariant errors to t (or failing fatally via glog.Fatalf when t is
+// nil).
+func TearDownAll(t *testing.T, envs ...*TestEnv) {
+	if t != nil {
+		t.Helper()
+	}
+	var errs []error
+	for _, e := range envs {
+		if e == nil {
+			continue
+		}
+		if err := e.TearDownErr(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		err := errors.Join(errs...)
+		if t != nil {
+			t.Error(err)
+		} else {
+			glog.Fatalf("teardown failed: %v", err)
 		}
 	}
 }

@@ -43,20 +43,19 @@ var sharedEnv *env.TestEnv
 // TestMain runs the test suite and tears down shared test environments.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedEnv != nil {
-		sharedEnv.TearDown(nil)
-	}
+	env.TearDownAll(nil, sharedEnv)
 	os.Exit(code)
 }
 
 // TestGRPCWebAutoCORSUnary verifies Envoy CORS preflight handling and unary
-// gRPC-Web calls when no explicit OPTIONS rule is configured.
+// gRPC-Web CORS response headers when no explicit OPTIONS rule is configured.
 func TestGRPCWebAutoCORSUnary(t *testing.T) {
 	s := setupGRPCWebCORSEnv(t)
 	addr := s.ListenerAddr()
 
 	// Preflight OPTIONS on /endpoints.examples.bookstore.Bookstore/GetShelf
-	// (no explicit OPTIONS rule -> handled by Envoy CORS filter).
+	// (no explicit OPTIONS rule -> synthetic AllowCors OPTIONS route + Envoy
+	// CORS filter).
 	preflightURL := s.ListenerURL("/endpoints.examples.bookstore.Bookstore/GetShelf")
 	if respHeaders, status, body, err := utils.DoCORSPreflight(t.Context(), preflightURL, corsOrigin, http.MethodPost, "content-type,x-grpc-web"); err != nil {
 		t.Errorf("utils.DoCORSPreflight(%q, %q) failed: %v", preflightURL, http.MethodPost, err)
@@ -64,35 +63,53 @@ func TestGRPCWebAutoCORSUnary(t *testing.T) {
 		if status != http.StatusOK {
 			t.Errorf("utils.DoCORSPreflight(%q, %q) status = %d, want %d (body: %q)", preflightURL, http.MethodPost, status, http.StatusOK, body)
 		}
-		if got := respHeaders.Get("Access-Control-Allow-Origin"); got != corsOrigin {
-			t.Errorf("utils.DoCORSPreflight(%q, %q) Access-Control-Allow-Origin = %q, want %q", preflightURL, http.MethodPost, got, corsOrigin)
+		for headerName, want := range map[string]string{
+			"Access-Control-Allow-Origin":   corsOrigin,
+			"Access-Control-Allow-Methods":  corsMethods,
+			"Access-Control-Allow-Headers":  corsHeaders,
+			"Access-Control-Expose-Headers": corsExpose,
+		} {
+			if got := respHeaders.Get(headerName); got != want {
+				t.Errorf("utils.DoCORSPreflight(%q, %q) %s = %q, want %q", preflightURL, http.MethodPost, headerName, got, want)
+			}
 		}
 	}
 
-	// Actual gRPC-Web call with Origin header succeeds.
-	resp, trailer, err := client.MakeGRPCWebCall(addr, "GetShelf", "", http.Header{
+	// Actual gRPC-Web call with Origin header succeeds and returns CORS
+	// response headers.
+	resp, trailer, respHeaders, err := client.MakeGRPCWebCallWithHeaders(addr, "GetShelf", "", http.Header{
 		"Origin": []string{corsOrigin},
 	})
 	if err != nil {
-		t.Fatalf("client.MakeGRPCWebCall(%q, %q) failed: %v", addr, "GetShelf", err)
+		t.Fatalf("client.MakeGRPCWebCallWithHeaders(%q, %q) failed: %v", addr, "GetShelf", err)
 	}
 	want := `{"id":"100","theme":"Kids"}`
 	if err := util.JsonEqual(want, resp); err != nil {
-		t.Errorf("client.MakeGRPCWebCall(%q, %q) response mismatch: %v", addr, "GetShelf", err)
+		t.Errorf("client.MakeGRPCWebCallWithHeaders(%q, %q) response mismatch: %v", addr, "GetShelf", err)
 	}
 	if got, wantStatus := trailer["grpc-status"], "0"; got != wantStatus {
-		t.Errorf("client.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, "GetShelf", got, wantStatus)
+		t.Errorf("client.MakeGRPCWebCallWithHeaders(%q, %q) grpc-status = %q, want %q", addr, "GetShelf", got, wantStatus)
+	}
+	for headerName, wantHeader := range map[string]string{
+		"Access-Control-Allow-Origin":   corsOrigin,
+		"Access-Control-Expose-Headers": corsExpose,
+	} {
+		if got := respHeaders.Get(headerName); got != wantHeader {
+			t.Errorf("client.MakeGRPCWebCallWithHeaders(%q, %q) %s = %q, want %q", addr, "GetShelf", headerName, got, wantHeader)
+		}
 	}
 }
 
 // TestGRPCWebCORSCollisionUnary verifies CORS preflight and unary gRPC-Web
-// calls when an explicit OPTIONS HTTP rule collides with CORS handling.
+// CORS response headers when an explicit OPTIONS HTTP rule collides with
+// AllowCors synthetic OPTIONS generation and Envoy CORS handling.
 func TestGRPCWebCORSCollisionUnary(t *testing.T) {
 	s := setupGRPCWebCORSEnv(t)
 	addr := s.ListenerAddr()
 
 	// Explicit OPTIONS rule on
-	// /endpoints.examples.bookstore.Bookstore/ListShelves.
+	// /endpoints.examples.bookstore.Bookstore/ListShelves alongside AllowCors
+	// synthetic OPTIONS generation.
 	preflightURL := s.ListenerURL("/endpoints.examples.bookstore.Bookstore/ListShelves")
 	if respHeaders, status, body, err := utils.DoCORSPreflight(t.Context(), preflightURL, corsOrigin, http.MethodPost, "content-type,x-grpc-web"); err != nil {
 		t.Errorf("utils.DoCORSPreflight(%q, %q) failed: %v", preflightURL, http.MethodPost, err)
@@ -100,25 +117,41 @@ func TestGRPCWebCORSCollisionUnary(t *testing.T) {
 		if status != http.StatusOK {
 			t.Errorf("utils.DoCORSPreflight(%q, %q) status = %d, want %d (body: %q)", preflightURL, http.MethodPost, status, http.StatusOK, body)
 		}
-		if got := respHeaders.Get("Access-Control-Allow-Origin"); got != corsOrigin {
-			t.Errorf("utils.DoCORSPreflight(%q, %q) Access-Control-Allow-Origin = %q, want %q", preflightURL, http.MethodPost, got, corsOrigin)
+		for headerName, want := range map[string]string{
+			"Access-Control-Allow-Origin":   corsOrigin,
+			"Access-Control-Allow-Methods":  corsMethods,
+			"Access-Control-Allow-Headers":  corsHeaders,
+			"Access-Control-Expose-Headers": corsExpose,
+		} {
+			if got := respHeaders.Get(headerName); got != want {
+				t.Errorf("utils.DoCORSPreflight(%q, %q) %s = %q, want %q", preflightURL, http.MethodPost, headerName, got, want)
+			}
 		}
 	}
 
 	// Actual gRPC-Web POST on
-	// /endpoints.examples.bookstore.Bookstore/ListShelves succeeds.
-	resp, trailer, err := client.MakeGRPCWebCall(addr, "ListShelves", "", http.Header{
+	// /endpoints.examples.bookstore.Bookstore/ListShelves succeeds and returns
+	// CORS response headers.
+	resp, trailer, respHeaders, err := client.MakeGRPCWebCallWithHeaders(addr, "ListShelves", "", http.Header{
 		"Origin": []string{corsOrigin},
 	})
 	if err != nil {
-		t.Fatalf("client.MakeGRPCWebCall(%q, %q) failed: %v", addr, "ListShelves", err)
+		t.Fatalf("client.MakeGRPCWebCallWithHeaders(%q, %q) failed: %v", addr, "ListShelves", err)
 	}
 	want := `{"shelves":[{"id":"100","theme":"Kids"},{"id":"200","theme":"Classic"}]}`
 	if err := util.JsonEqual(want, resp); err != nil {
-		t.Errorf("client.MakeGRPCWebCall(%q, %q) response mismatch: %v", addr, "ListShelves", err)
+		t.Errorf("client.MakeGRPCWebCallWithHeaders(%q, %q) response mismatch: %v", addr, "ListShelves", err)
 	}
 	if got, wantStatus := trailer["grpc-status"], "0"; got != wantStatus {
-		t.Errorf("client.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, "ListShelves", got, wantStatus)
+		t.Errorf("client.MakeGRPCWebCallWithHeaders(%q, %q) grpc-status = %q, want %q", addr, "ListShelves", got, wantStatus)
+	}
+	for headerName, wantHeader := range map[string]string{
+		"Access-Control-Allow-Origin":   corsOrigin,
+		"Access-Control-Expose-Headers": corsExpose,
+	} {
+		if got := respHeaders.Get(headerName); got != wantHeader {
+			t.Errorf("client.MakeGRPCWebCallWithHeaders(%q, %q) %s = %q, want %q", addr, "ListShelves", headerName, got, wantHeader)
+		}
 	}
 }
 
@@ -129,6 +162,16 @@ func setupGRPCWebCORSEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWGRPCWebCORS, platform.GrpcBookstoreSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
+	// Bookstore fixture config does not populate Service.Endpoints by default;
+	// declare the service endpoint and enable AllowCors so ESPv2 generates
+	// synthetic OPTIONS routes alongside explicit OPTIONS rules.
+	s.OverrideEndpoints([]*confpb.Endpoint{
+		{
+			Name: "bookstore.endpoints.cloudesf-testing.cloud.goog",
+		},
+	})
+	s.SetAllowCors()
 	s.OverrideAuthentication(&confpb.Authentication{})
 	s.OverrideUsage(&confpb.Usage{
 		Rules: []*confpb.UsageRule{

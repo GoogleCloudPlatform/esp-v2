@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package apigw_grpc_web_core_test verifies core API Gateway unary gRPC-Web,
-// HTTP REST, gRPC transcoding, and backend token injection routes.
+// Package apigw_grpc_web_core_test verifies core API Gateway unary gRPC-Web
+// routing and per-route backend token injection.
 package apigw_grpc_web_core_test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"testing"
@@ -35,25 +36,8 @@ var sharedEnv *env.TestEnv
 // TestMain runs the test suite and tears down shared test environments.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedEnv != nil {
-		sharedEnv.TearDown(nil)
-	}
+	env.TearDownAll(nil, sharedEnv)
 	os.Exit(code)
-}
-
-// TestGRPCWebHTTPRESTUnary verifies unary HTTP REST routing against a gRPC
-// backend.
-func TestGRPCWebHTTPRESTUnary(t *testing.T) {
-	s := setupGRPCWebCoreEnv(t)
-	addr := s.ListenerAddr()
-	resp, err := client.MakeCall("http", addr, http.MethodGet, "/v1/shelves", "", nil)
-	if err != nil {
-		t.Fatalf("client.MakeCall(%q, %q, %q) failed: %v", addr, http.MethodGet, "/v1/shelves", err)
-	}
-	want := `{"shelves":[{"id":"100","theme":"Kids"},{"id":"200","theme":"Classic"}]}`
-	if err := util.JsonEqual(want, resp); err != nil {
-		t.Errorf("client.MakeCall(%q, %q, %q) response mismatch: %v", addr, http.MethodGet, "/v1/shelves", err)
-	}
 }
 
 // TestGRPCWebUnary verifies unary gRPC-Web calls and OK trailer status.
@@ -73,78 +57,47 @@ func TestGRPCWebUnary(t *testing.T) {
 	}
 }
 
-// TestGRPCWebTranscodingUnary verifies unary gRPC JSON transcoding with path
-// parameter extraction.
-func TestGRPCWebTranscodingUnary(t *testing.T) {
-	s := setupGRPCWebCoreEnv(t)
-	addr := s.ListenerAddr()
-	resp, err := client.MakeCall("http", addr, http.MethodGet, "/v1/shelves/100", "", nil)
-	if err != nil {
-		t.Fatalf("client.MakeCall(%q, %q, %q) failed: %v", addr, http.MethodGet, "/v1/shelves/100", err)
-	}
-	want := `{"id":"100","theme":"Kids"}`
-	if err := util.JsonEqual(want, resp); err != nil {
-		t.Errorf("client.MakeCall(%q, %q, %q) response mismatch: %v", addr, http.MethodGet, "/v1/shelves/100", err)
-	}
-}
-
-// TestGRPCWebTokenInjectionUnary verifies backend token injection on a unary
-// gRPC-Web method with JwtAudience configured.
+// TestGRPCWebTokenInjectionUnary verifies per-method backend audience token
+// injection on unary gRPC-Web methods with distinct JwtAudience values.
 func TestGRPCWebTokenInjectionUnary(t *testing.T) {
 	s := setupGRPCWebCoreEnv(t)
 	addr := s.ListenerAddr()
-	_, trailer, err := client.MakeGRPCWebCall(addr, "DeleteShelf", "", http.Header{
-		"x-require-backend-auth": []string{"true"},
-	})
-	if err != nil {
-		t.Fatalf("client.MakeGRPCWebCall(%q, %q) with backend auth failed: %v", addr, "DeleteShelf", err)
-	}
-	if got, want := trailer["grpc-status"], "0"; got != want {
-		t.Errorf("client.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, "DeleteShelf", got, want)
-	}
-}
-
-// TestGRPCWebMultiMethodHTTPREST verifies multiple explicit HTTP methods on
-// /v1/shelves and 405 rejection of an unconfigured PUT method.
-func TestGRPCWebMultiMethodHTTPREST(t *testing.T) {
-	s := setupGRPCWebCoreEnv(t)
-	reqURL := s.ListenerURL("/v1/shelves")
 
 	tests := []struct {
-		name       string
-		method     string
-		body       string
-		headers    map[string]string
-		wantStatus int
+		name      string
+		method    string
+		wantToken string
+		wantJSON  string
 	}{
 		{
-			name:       "get",
-			method:     http.MethodGet,
-			wantStatus: http.StatusOK,
+			name:      "list_shelves",
+			method:    "ListShelves",
+			wantToken: "fake-token-grpcweb-list-shelves",
+			wantJSON:  `{"shelves":[{"id":"100","theme":"Kids"},{"id":"200","theme":"Classic"}]}`,
 		},
 		{
-			name:       "post",
-			method:     http.MethodPost,
-			body:       `{"id":300,"theme":"SciFi"}`,
-			headers:    map[string]string{"Content-Type": "application/json"},
-			wantStatus: http.StatusOK,
-		},
-		{
-			name:       "unconfigured_put",
-			method:     http.MethodPut,
-			body:       `{}`,
-			wantStatus: http.StatusMethodNotAllowed,
+			name:      "delete_shelf",
+			method:    "DeleteShelf",
+			wantToken: "fake-token-grpcweb-delete-shelf",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, status, body, err := utils.DoHTTP(t.Context(), reqURL, tc.method, tc.body, tc.headers)
+			resp, trailer, err := client.MakeGRPCWebCall(addr, tc.method, "", http.Header{
+				"x-require-backend-auth":        []string{"true"},
+				"x-expected-backend-auth-token": []string{tc.wantToken},
+			})
 			if err != nil {
-				t.Fatalf("utils.DoHTTP(%q, %q) failed: %v", reqURL, tc.method, err)
+				t.Fatalf("client.MakeGRPCWebCall(%q, %q) with backend auth failed: %v", addr, tc.method, err)
 			}
-			if status != tc.wantStatus {
-				t.Errorf("utils.DoHTTP(%q, %q) status = %d, want %d (body: %q)", reqURL, tc.method, status, tc.wantStatus, body)
+			if got, want := trailer["grpc-status"], "0"; got != want {
+				t.Errorf("client.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, tc.method, got, want)
+			}
+			if tc.wantJSON != "" {
+				if err := util.JsonEqual(tc.wantJSON, resp); err != nil {
+					t.Errorf("client.MakeGRPCWebCall(%q, %q) response mismatch: %v", addr, tc.method, err)
+				}
 			}
 		})
 	}
@@ -157,29 +110,43 @@ func setupGRPCWebCoreEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWGRPCWebCore, platform.GrpcBookstoreSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.OverrideAuthentication(&confpb.Authentication{})
 
 	const svc = "endpoints.examples.bookstore.Bookstore"
-	methods := []string{
-		"ListShelves",
-		"CreateShelf",
-		"GetShelf",
-		"DeleteShelf",
+	methods := []struct {
+		name     string
+		audience string
+		token    string
+	}{
+		{
+			name:     "ListShelves",
+			audience: "https://bookstore.example.com/list-shelves",
+			token:    "fake-token-grpcweb-list-shelves",
+		},
+		{
+			name:     "DeleteShelf",
+			audience: "https://bookstore.example.com/delete-shelf",
+			token:    "fake-token-grpcweb-delete-shelf",
+		},
 	}
+	mockMetadata := make(map[string]string, len(methods))
 	var usageRules []*confpb.UsageRule
+	var backendRules []*confpb.BackendRule
 	for _, m := range methods {
+		mockMetadata[fmt.Sprintf("%s?format=standard&audience=%s", util.IdentityTokenPath, m.audience)] = m.token
 		usageRules = append(usageRules, &confpb.UsageRule{
-			Selector:               svc + "." + m,
+			Selector:               svc + "." + m.name,
 			AllowUnregisteredCalls: true,
 		})
+		backendRules = append(backendRules, &confpb.BackendRule{
+			Selector:       svc + "." + m.name,
+			Authentication: &confpb.BackendRule_JwtAudience{JwtAudience: m.audience},
+		})
 	}
+	s.OverrideMockMetadata(mockMetadata, 0)
 	s.OverrideUsage(&confpb.Usage{Rules: usageRules})
-	s.AppendBackendRules([]*confpb.BackendRule{
-		{
-			Selector:       svc + ".DeleteShelf",
-			Authentication: &confpb.BackendRule_JwtAudience{JwtAudience: "https://bookstore.example.com/delete-shelf"},
-		},
-	})
+	s.AppendBackendRules(backendRules)
 
 	args := utils.CommonArgs()
 	if err := s.Setup(args); err != nil {

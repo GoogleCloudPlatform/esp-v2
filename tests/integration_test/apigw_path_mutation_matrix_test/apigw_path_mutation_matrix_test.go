@@ -30,28 +30,35 @@ import (
 	apipb "google.golang.org/genproto/protobuf/api"
 )
 
-// TestMatrixParametersExactRoute verifies that matrix parameters (;k=v) on an
-// exact route (/v1/users) are not stripped and fail exact route matching with
-// HTTP 404 Not Found.
+// TestMatrixParametersExactRoute verifies that matrix parameters (;k=v) on
+// exact routes (/v1/users and /v1/users/info) are not stripped and fail exact
+// route matching with HTTP 404 Not Found.
 func TestMatrixParametersExactRoute(t *testing.T) {
 	s := env.NewTestEnv(platform.TestAPIGWPathMutationMatrix, platform.EchoSidecar)
 	defer s.TearDown(t)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.EnableEchoServerRootPathHandler()
 
 	const svc = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
 	s.AppendAPIMethods([]*apipb.Method{
 		{Name: "Users"},
+		{Name: "UsersInfo"},
 	})
 	s.AppendHttpRules([]*annotationspb.HttpRule{
 		{
 			Selector: svc + ".Users",
 			Pattern:  &annotationspb.HttpRule_Get{Get: "/v1/users"},
 		},
+		{
+			Selector: svc + ".UsersInfo",
+			Pattern:  &annotationspb.HttpRule_Get{Get: "/v1/users/info"},
+		},
 	})
 	s.OverrideAuthentication(&confpb.Authentication{})
 	s.OverrideUsage(&confpb.Usage{
 		Rules: []*confpb.UsageRule{
 			{Selector: svc + ".Users", AllowUnregisteredCalls: true},
+			{Selector: svc + ".UsersInfo", AllowUnregisteredCalls: true},
 		},
 	})
 	if err := s.Setup(utils.CommonArgs()); err != nil {
@@ -71,6 +78,12 @@ func TestMatrixParametersExactRoute(t *testing.T) {
 			wantInBody: `"RequestURI": "/v1/users"`,
 		},
 		{
+			name:       "exact_subpath_route",
+			rawPath:    "/v1/users/info",
+			wantStatus: http.StatusOK,
+			wantInBody: `"RequestURI": "/v1/users/info"`,
+		},
+		{
 			// Matrix parameters (;session=123) remain part of the
 			// path segment and fail exact matching with 404.
 			name:       "matrix_param_rejected",
@@ -79,6 +92,9 @@ func TestMatrixParametersExactRoute(t *testing.T) {
 			wantInBody: "The current request is not defined by this API.",
 		},
 		{
+			// Matrix parameters on an intermediate segment are not
+			// stripped, so /v1/users;session=123/info does not
+			// match the registered /v1/users/info route.
 			name:       "matrix_param_subpath_rejected",
 			rawPath:    "/v1/users;session=123/info",
 			wantStatus: http.StatusNotFound,
@@ -108,6 +124,7 @@ func TestMatrixParametersExactRoute(t *testing.T) {
 func TestMatrixParametersSingleWildcard(t *testing.T) {
 	s := env.NewTestEnv(platform.TestAPIGWPathMutationMatrix, platform.EchoSidecar)
 	defer s.TearDown(t)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.EnableEchoServerRootPathHandler()
 
 	const svc = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"

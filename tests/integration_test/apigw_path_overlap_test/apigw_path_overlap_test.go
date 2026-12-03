@@ -17,8 +17,10 @@
 package apigw_path_overlap_test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/esp-v2/tests/env"
@@ -30,11 +32,15 @@ import (
 	apipb "google.golang.org/genproto/protobuf/api"
 )
 
-const apiName = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
+const (
+	apiName              = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
+	unknownOperationName = "<Unknown Operation Name>"
+)
 
 var (
 	sharedPathOverlapEnv       *env.TestEnv
 	sharedPathOverlapStrictEnv *env.TestEnv
+	apiKeySeq                  atomic.Int64
 )
 
 // TestMain runs the package tests and tears down shared test environments.
@@ -52,16 +58,22 @@ func TestPrefixWildcardOpenSingleMethod(t *testing.T) {
 	itemURL := s.ListenerURL("/v1/prefix/single/item1")
 	_, gotStatus, body, err := utils.DoHTTP(t.Context(), itemURL, http.MethodGet, "", nil)
 	if err != nil {
-		t.Errorf("utils.DoHTTP(GET %q) failed: %v", itemURL, err)
-	} else if gotStatus != http.StatusOK {
+		t.Fatalf("utils.DoHTTP(GET %q) failed: %v", itemURL, err)
+	}
+	if gotStatus != http.StatusOK {
 		t.Errorf("utils.DoHTTP(GET %q) status = %d (body %q), want %d", itemURL, gotStatus, body, http.StatusOK)
-	} else if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
-		t.Errorf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", itemURL, err)
-	} else {
-		want := utils.ServiceControlExpectation{OperationName: apiName + ".PrefixSingleGet"}
-		if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
-			t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", itemURL, err)
-		}
+	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", itemURL, err)
+	}
+	wantGet := utils.ServiceControlExpectation{
+		OperationName: apiName + ".PrefixSingleGet",
+		HTTPMethod:    http.MethodGet,
+		HTTPStatus:    http.StatusOK,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantGet); err != nil {
+		t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", itemURL, err)
 	}
 
 	_, gotStatus, body, err = utils.DoHTTP(t.Context(), itemURL, http.MethodPost, `{"message":"test"}`, nil)
@@ -71,17 +83,17 @@ func TestPrefixWildcardOpenSingleMethod(t *testing.T) {
 	if gotStatus != http.StatusMethodNotAllowed {
 		t.Errorf("utils.DoHTTP(POST %q) status = %d (body %q), want %d", itemURL, gotStatus, body, http.StatusMethodNotAllowed)
 	}
-	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	scReqs, err = s.ServiceControlServer.GetRequests(1)
 	if err != nil {
-		t.Errorf("ServiceControlServer.GetRequests(1) after POST %q failed: %v", itemURL, err)
-	} else {
-		want := utils.ServiceControlExpectation{
-			HTTPMethod: http.MethodPost,
-			HTTPStatus: http.StatusMethodNotAllowed,
-		}
-		if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
-			t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", itemURL, err)
-		}
+		t.Fatalf("ServiceControlServer.GetRequests(1) after POST %q failed: %v", itemURL, err)
+	}
+	wantPost := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodPost,
+		HTTPStatus:    http.StatusMethodNotAllowed,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantPost); err != nil {
+		t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", itemURL, err)
 	}
 }
 
@@ -129,15 +141,15 @@ func TestPrefixWildcardOpenMultipleMethods(t *testing.T) {
 	}
 	scReqs, err := s.ServiceControlServer.GetRequests(1)
 	if err != nil {
-		t.Errorf("ServiceControlServer.GetRequests(1) after DELETE %q failed: %v", itemURL, err)
-	} else {
-		want := utils.ServiceControlExpectation{
-			HTTPMethod: http.MethodDelete,
-			HTTPStatus: http.StatusMethodNotAllowed,
-		}
-		if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
-			t.Errorf("utils.VerifyReportRequest(DELETE %q) failed: %v", itemURL, err)
-		}
+		t.Fatalf("ServiceControlServer.GetRequests(1) after DELETE %q failed: %v", itemURL, err)
+	}
+	want := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodDelete,
+		HTTPStatus:    http.StatusMethodNotAllowed,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
+		t.Errorf("utils.VerifyReportRequest(DELETE %q) failed: %v", itemURL, err)
 	}
 }
 
@@ -205,25 +217,21 @@ func TestOverlappingRoutesAPIKey(t *testing.T) {
 	tests := []struct {
 		name    string
 		rawPath string
-		apiKey  string
 		wantOp  string
 	}{
 		{
 			name:    "exact_protected",
 			rawPath: "/v1/overlap/key/protected",
-			apiKey:  "api-key-1",
 			wantOp:  apiName + ".OverlapKeyExact",
 		},
 		{
 			name:    "percent_encoded_protected",
 			rawPath: "/v1/overlap/key/prot%65cted",
-			apiKey:  "api-key-2",
 			wantOp:  apiName + ".OverlapKeyWild",
 		},
 		{
 			name:    "dynamic_segment",
 			rawPath: "/v1/overlap/key/123",
-			apiKey:  "api-key-3",
 			wantOp:  apiName + ".OverlapKeyWild",
 		},
 	}
@@ -251,7 +259,12 @@ func TestOverlappingRoutesAPIKey(t *testing.T) {
 				t.Errorf("utils.VerifyReportRequest(unauthorized GET %q) failed: %v", noKeyURL, err)
 			}
 
-			withKeyURL := s.ListenerURL(tc.rawPath + "?key=" + tc.apiKey)
+			// Use a unique API key per invocation so repeated runs
+			// (-count=N) against the shared environment always
+			// exercise a fresh Service Control Check instead of
+			// hitting Envoy's check cache.
+			apiKey := fmt.Sprintf("api-key-%d", apiKeySeq.Add(1))
+			withKeyURL := s.ListenerURL(tc.rawPath + "?key=" + apiKey)
 			_, gotStatus, body, err = utils.DoHTTP(t.Context(), withKeyURL, http.MethodGet, "", nil)
 			if err != nil {
 				t.Fatalf("utils.DoHTTP(GET %q) failed: %v", withKeyURL, err)
@@ -263,7 +276,13 @@ func TestOverlappingRoutesAPIKey(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ServiceControlServer.GetRequests(2) after GET %q failed: %v", withKeyURL, err)
 			}
-			if err := utils.VerifyCheckAndReportRequests(scReqs, utils.ServiceControlExpectation{OperationName: tc.wantOp}); err != nil {
+			wantAuth := utils.ServiceControlExpectation{
+				OperationName: tc.wantOp,
+				ConsumerID:    "api_key:" + apiKey,
+				HTTPMethod:    http.MethodGet,
+				HTTPStatus:    http.StatusOK,
+			}
+			if err := utils.VerifyCheckAndReportRequests(scReqs, wantAuth); err != nil {
 				t.Errorf("utils.VerifyCheckAndReportRequests(GET %q) failed: %v", withKeyURL, err)
 			}
 		})
@@ -274,14 +293,10 @@ func tearDownPathOverlapEnvs(t *testing.T) {
 	if t != nil {
 		t.Helper()
 	}
-	if sharedPathOverlapEnv != nil {
-		sharedPathOverlapEnv.TearDown(t)
-		sharedPathOverlapEnv = nil
-	}
-	if sharedPathOverlapStrictEnv != nil {
-		sharedPathOverlapStrictEnv.TearDown(t)
-		sharedPathOverlapStrictEnv = nil
-	}
+	envs := []*env.TestEnv{sharedPathOverlapEnv, sharedPathOverlapStrictEnv}
+	sharedPathOverlapEnv = nil
+	sharedPathOverlapStrictEnv = nil
+	env.TearDownAll(t, envs...)
 }
 
 func buildPathOverlapEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
@@ -349,7 +364,6 @@ func buildPathOverlapEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 func setupPathOverlapEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
 	if sharedPathOverlapEnv != nil {
-		sharedPathOverlapEnv.ServiceControlServer.DrainRequests()
 		return sharedPathOverlapEnv
 	}
 	tearDownPathOverlapEnvs(t)
@@ -360,7 +374,6 @@ func setupPathOverlapEnv(t *testing.T) *env.TestEnv {
 func setupPathOverlapStrictEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
 	if sharedPathOverlapStrictEnv != nil {
-		sharedPathOverlapStrictEnv.ServiceControlServer.DrainRequests()
 		return sharedPathOverlapStrictEnv
 	}
 	tearDownPathOverlapEnvs(t)

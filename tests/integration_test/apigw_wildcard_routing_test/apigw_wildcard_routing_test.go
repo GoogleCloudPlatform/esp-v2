@@ -17,8 +17,10 @@
 package apigw_wildcard_routing_test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/esp-v2/tests/env"
@@ -36,6 +38,7 @@ const apiName = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
 var (
 	sharedWildcardRoutingEnv       *env.TestEnv
 	sharedWildcardRoutingStrictEnv *env.TestEnv
+	apiKeySeq                      atomic.Int64
 )
 
 // TestMain runs the package tests and tears down shared test environments.
@@ -125,8 +128,11 @@ func TestOverlappingRoutesAsymmetricSingleMethod(t *testing.T) {
 	s := setupWildcardRoutingEnv(t)
 
 	jwtHeaders := map[string]string{"Authorization": "Bearer " + testdata.Es256Token}
+	keyOnlyAPIKey := fmt.Sprintf("api-key-%d", apiKeySeq.Add(1))
+	bothAuthAPIKey := fmt.Sprintf("api-key-%d", apiKeySeq.Add(1))
+
 	// Exact /v1/wild/asym/open is open, while wildcard /v1/wild/asym/{id}
-	// requires JWT + API key.
+	// requires both JWT and API key.
 	tests := []struct {
 		name       string
 		path       string
@@ -144,8 +150,19 @@ func TestOverlappingRoutesAsymmetricSingleMethod(t *testing.T) {
 			wantStatus: http.StatusUnauthorized,
 		},
 		{
+			name:       "wildcard_with_jwt_only",
+			path:       "/v1/wild/asym/other",
+			headers:    jwtHeaders,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "wildcard_with_key_only",
+			path:       "/v1/wild/asym/other?key=" + keyOnlyAPIKey,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
 			name:       "wildcard_with_jwt_and_key",
-			path:       "/v1/wild/asym/other?key=api-key",
+			path:       "/v1/wild/asym/other?key=" + bothAuthAPIKey,
 			headers:    jwtHeaders,
 			wantStatus: http.StatusOK,
 		},
@@ -169,6 +186,8 @@ func TestOverlappingRoutesAsymmetricSingleMethod(t *testing.T) {
 // across HTTP methods on the same wildcard path.
 func TestOverlappingRoutesAsymmetricMultipleMethods(t *testing.T) {
 	s := setupWildcardRoutingEnv(t)
+
+	postAPIKey := fmt.Sprintf("api-key-%d", apiKeySeq.Add(1))
 
 	// GET /v1/wild/multi/{id} is open, while POST /v1/wild/multi/{id}
 	// requires an API key.
@@ -195,7 +214,7 @@ func TestOverlappingRoutesAsymmetricMultipleMethods(t *testing.T) {
 		{
 			name:       "post_with_key",
 			method:     http.MethodPost,
-			path:       "/v1/wild/multi/123?key=api-key",
+			path:       "/v1/wild/multi/123?key=" + postAPIKey,
 			body:       `{"message":"test"}`,
 			wantStatus: http.StatusOK,
 		},
@@ -234,19 +253,18 @@ func tearDownWildcardRoutingEnvs(t *testing.T) {
 	if t != nil {
 		t.Helper()
 	}
-	if sharedWildcardRoutingEnv != nil {
-		sharedWildcardRoutingEnv.TearDown(t)
-		sharedWildcardRoutingEnv = nil
-	}
-	if sharedWildcardRoutingStrictEnv != nil {
-		sharedWildcardRoutingStrictEnv.TearDown(t)
-		sharedWildcardRoutingStrictEnv = nil
-	}
+	envs := []*env.TestEnv{sharedWildcardRoutingEnv, sharedWildcardRoutingStrictEnv}
+	sharedWildcardRoutingEnv = nil
+	sharedWildcardRoutingStrictEnv = nil
+	env.TearDownAll(t, envs...)
 }
 
-func buildWildcardRoutingEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
+func buildWildcardRoutingEnv(t *testing.T, discardSC bool, extraArgs ...string) *env.TestEnv {
 	t.Helper()
 	s := env.NewTestEnv(platform.TestAPIGWWildcardRouting, platform.EchoSidecar)
+	if discardSC {
+		s.ServiceControlServer.SetDiscardRequests(true)
+	}
 	s.EnableEchoServerRootPathHandler()
 
 	s.AppendAPIMethods([]*apipb.Method{
@@ -334,17 +352,16 @@ func setupWildcardRoutingEnv(t *testing.T) *env.TestEnv {
 		return sharedWildcardRoutingEnv
 	}
 	tearDownWildcardRoutingEnvs(t)
-	sharedWildcardRoutingEnv = buildWildcardRoutingEnv(t)
+	sharedWildcardRoutingEnv = buildWildcardRoutingEnv(t, true)
 	return sharedWildcardRoutingEnv
 }
 
 func setupWildcardRoutingStrictEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
 	if sharedWildcardRoutingStrictEnv != nil {
-		sharedWildcardRoutingStrictEnv.ServiceControlServer.DrainRequests()
 		return sharedWildcardRoutingStrictEnv
 	}
 	tearDownWildcardRoutingEnvs(t)
-	sharedWildcardRoutingStrictEnv = buildWildcardRoutingEnv(t, "--normalize_path=false")
+	sharedWildcardRoutingStrictEnv = buildWildcardRoutingEnv(t, false, "--normalize_path=false")
 	return sharedWildcardRoutingStrictEnv
 }

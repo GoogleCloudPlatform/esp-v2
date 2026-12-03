@@ -114,56 +114,56 @@ func TestSQLInjectionAndXSSQuery(t *testing.T) {
 	s := setupDataplaneQueryEnv(t)
 
 	testCases := []struct {
-		name        string
-		query       string
-		checkSubstr string
+		name       string
+		paramKey   string
+		paramValue string
 	}{
 		{
-			name:        "sql_injection_boolean",
-			query:       "q=" + url.QueryEscape("' OR 1=1--"),
-			checkSubstr: "1=1",
+			name:       "sql_injection_boolean",
+			paramKey:   "q",
+			paramValue: "' OR 1=1--",
 		},
 		{
-			name:        "sql_injection_union_select",
-			query:       "filter=" + url.QueryEscape("admin' UNION SELECT * FROM users--"),
-			checkSubstr: "UNION",
+			name:       "sql_injection_union_select",
+			paramKey:   "filter",
+			paramValue: "admin' UNION SELECT * FROM users--",
 		},
 		{
-			name:        "xss_script_tag",
-			query:       "search=" + url.QueryEscape("<script>alert('xss')</script>"),
-			checkSubstr: "<script>",
+			name:       "xss_script_tag",
+			paramKey:   "search",
+			paramValue: "<script>alert('xss')</script>",
 		},
 		{
-			name:        "xss_img_onerror",
-			query:       "img=" + url.QueryEscape("<img src=x onerror=alert(1)>"),
-			checkSubstr: "onerror",
+			name:       "xss_img_onerror",
+			paramKey:   "img",
+			paramValue: "<img src=x onerror=alert(1)>",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			reqPath := "/v1/query?" + tc.query
+			reqPath := "/v1/query?" + tc.paramKey + "=" + url.QueryEscape(tc.paramValue)
 			_, status, body, err := utils.DoHTTP(t.Context(), s.ListenerURL(reqPath), http.MethodGet, "", nil)
 			if err != nil || status != http.StatusOK {
 				t.Fatalf("GET %s (%s) status = %d, err = %v, want %d (body: %q)", reqPath, tc.name, status, err, http.StatusOK, body)
 			}
 
-			u, err := parseEchoRequestURI(body)
+			gotURI, err := parseEchoRawRequestURI(body)
 			if err != nil {
-				t.Fatalf("GET %s (%s) parseEchoRequestURI failed: %v", reqPath, tc.name, err)
+				t.Fatalf("GET %s (%s) parseEchoRawRequestURI failed: %v", reqPath, tc.name, err)
 			}
-			found := false
-		search:
-			for _, vals := range u.Query() {
-				for _, val := range vals {
-					if strings.Contains(val, tc.checkSubstr) {
-						found = true
-						break search
-					}
-				}
+			if gotURI != reqPath {
+				t.Errorf("GET %s (%s) RequestURI = %q, want %q", reqPath, tc.name, gotURI, reqPath)
 			}
-			if !found {
-				t.Errorf("GET %s (%s) RequestURI = %q, want query value containing %q", reqPath, tc.name, u.String(), tc.checkSubstr)
+
+			u, err := url.Parse(gotURI)
+			if err != nil {
+				t.Fatalf("GET %s (%s) url.Parse(%q) failed: %v", reqPath, tc.name, gotURI, err)
+			}
+			gotVals := u.Query()[tc.paramKey]
+			wantVals := []string{tc.paramValue}
+			if !slices.Equal(gotVals, wantVals) {
+				t.Errorf("GET %s (%s) query[%q] = %q, want %q", reqPath, tc.name, tc.paramKey, gotVals, wantVals)
 			}
 		})
 	}
@@ -224,6 +224,7 @@ func setupDataplaneQueryEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWDataplaneQuery, platform.EchoSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.EnableEchoServerRootPathHandler()
 
 	const svc = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
@@ -254,16 +255,24 @@ func setupDataplaneQueryEnv(t *testing.T) *env.TestEnv {
 	return sharedEnv
 }
 
-func parseEchoRequestURI(body string) (*url.URL, error) {
+func parseEchoRawRequestURI(body string) (string, error) {
 	var parsed struct {
 		RequestURI string `json:"RequestURI"`
 	}
 	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
-		return nil, fmt.Errorf("unmarshaling echo response JSON %q: %w", body, err)
+		return "", fmt.Errorf("unmarshaling echo response JSON %q: %w", body, err)
 	}
-	u, err := url.Parse(parsed.RequestURI)
+	return parsed.RequestURI, nil
+}
+
+func parseEchoRequestURI(body string) (*url.URL, error) {
+	rawURI, err := parseEchoRawRequestURI(body)
 	if err != nil {
-		return nil, fmt.Errorf("parsing RequestURI %q: %w", parsed.RequestURI, err)
+		return nil, err
+	}
+	u, err := url.Parse(rawURI)
+	if err != nil {
+		return nil, fmt.Errorf("parsing RequestURI %q: %w", rawURI, err)
 	}
 	return u, nil
 }

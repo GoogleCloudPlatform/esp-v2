@@ -19,6 +19,7 @@ package apigw_transcoding_overlap_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"testing"
@@ -40,9 +41,7 @@ var sharedEnv *env.TestEnv
 // TestMain runs the test suite and tears down the shared test environment.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedEnv != nil {
-		sharedEnv.TearDown(nil)
-	}
+	env.TearDownAll(nil, sharedEnv)
 	os.Exit(code)
 }
 
@@ -61,8 +60,15 @@ func TestOverlappingRoutesHTTPREST(t *testing.T) {
 	if err := util.JsonEqual(wantStatic, bodyStatic); err != nil {
 		t.Errorf("GET /v1/shelves/static JSON mismatch (got %q, want %q):\n%v", bodyStatic, wantStatic, err)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".ListShelves", 4); err != nil {
-		t.Errorf("GET /v1/shelves/static WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".ListShelves", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/static GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".ListShelves",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusOK,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/static VerifyReportRequest failed: %v", err)
 	}
 
 	// Parameterized /v1/shelves/100 resolves to GetShelf.
@@ -74,8 +80,15 @@ func TestOverlappingRoutesHTTPREST(t *testing.T) {
 	if err := util.JsonEqual(wantWild, bodyWild); err != nil {
 		t.Errorf("GET /v1/shelves/100 JSON mismatch (got %q, want %q):\n%v", bodyWild, wantWild, err)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".GetShelf", 4); err != nil {
-		t.Errorf("GET /v1/shelves/100 WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".GetShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/100 GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".GetShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusOK,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/100 VerifyReportRequest failed: %v", err)
 	}
 
 	// Under --normalize_path=false, raw /v1/shelves/st%61tic does not
@@ -86,14 +99,22 @@ func TestOverlappingRoutesHTTPREST(t *testing.T) {
 	if err != nil || statusRaw != http.StatusBadRequest {
 		t.Fatalf("GET /v1/shelves/st%%61tic status = %d, err = %v, want %d (body: %q)", statusRaw, err, http.StatusBadRequest, bodyRaw)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".GetShelf", 4); err != nil {
-		t.Errorf("GET /v1/shelves/st%%61tic WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".GetShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/st%%61tic GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".GetShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusBadRequest,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/st%%61tic VerifyReportRequest failed: %v", err)
 	}
 }
 
-// TestOverlappingRoutesGRPCWeb verifies gRPC-Web calls succeed when
-// overlapping HTTP routes are configured.
-func TestOverlappingRoutesGRPCWeb(t *testing.T) {
+// TestGRPCWebCoexistenceWithOverlappingHTTPRules verifies gRPC-Web RPCs (which
+// route directly by exact /<service>/<method> rather than HttpRule path
+// templates) coexist cleanly when overlapping HTTP rules are configured.
+func TestGRPCWebCoexistenceWithOverlappingHTTPRules(t *testing.T) {
 	s := setupTranscodingOverlapEnv(t)
 	addr := s.ListenerAddr()
 	for _, method := range []string{"ListShelves", "GetShelf", "ListBooks", "GetBook"} {
@@ -104,6 +125,19 @@ func TestOverlappingRoutesGRPCWeb(t *testing.T) {
 		}
 		if got := trailer["grpc-status"]; got != "0" {
 			t.Errorf("client.MakeGRPCWebCall(%q) grpc-status = %q, want %q", method, got, "0")
+		}
+		scReqs, err := s.ServiceControlServer.GetRequests(1)
+		if err != nil {
+			t.Fatalf("gRPC-Web %s GetRequests(1) failed: %v", method, err)
+		}
+		wantSC := utils.ServiceControlExpectation{
+			OperationName:         bookstoreSvc + "." + method,
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodPost,
+			HTTPStatus:            http.StatusOK,
+		}
+		if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+			t.Errorf("gRPC-Web %s VerifyReportRequest failed: %v", method, err)
 		}
 	}
 }
@@ -122,8 +156,15 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 	if err := util.JsonEqual(wantStatic, bodyStatic); err != nil {
 		t.Errorf("GET /v1/shelves/static JSON mismatch (got %q, want %q):\n%v", bodyStatic, wantStatic, err)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".ListShelves", 4); err != nil {
-		t.Errorf("GET /v1/shelves/static WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".ListShelves", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/static GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".ListShelves",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusOK,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/static VerifyReportRequest failed: %v", err)
 	}
 
 	// Parameterized /v1/shelves/200 routes to GetShelf.
@@ -135,8 +176,15 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 	if err := util.JsonEqual(wantWild, bodyWild); err != nil {
 		t.Errorf("GET /v1/shelves/200 JSON mismatch (got %q, want %q):\n%v", bodyWild, wantWild, err)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".GetShelf", 4); err != nil {
-		t.Errorf("GET /v1/shelves/200 WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".GetShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/200 GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".GetShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusOK,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/200 VerifyReportRequest failed: %v", err)
 	}
 
 	// Under --normalize_path=false, /v1/shelves/st%61tic routes to wildcard
@@ -145,8 +193,15 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 	if err != nil || statusRaw != http.StatusBadRequest {
 		t.Fatalf("GET /v1/shelves/st%%61tic status = %d, err = %v, want %d (body: %q)", statusRaw, err, http.StatusBadRequest, bodyRaw)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".GetShelf", 4); err != nil {
-		t.Errorf("GET /v1/shelves/st%%61tic WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".GetShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/st%%61tic GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".GetShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusBadRequest,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/st%%61tic VerifyReportRequest failed: %v", err)
 	}
 }
 
@@ -155,10 +210,11 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 func TestOverlappingRoutesTokenInjection(t *testing.T) {
 	s := setupTranscodingOverlapEnv(t)
 
-	// Static /v1/shelves/static (ListShelves, has JwtAudience) injects
-	// backend_auth token -> 200 OK.
+	// Static /v1/shelves/static (ListShelves, has JwtAudience) injects the
+	// ListShelves audience backend_auth token -> 200 OK.
 	_, statusStatic, bodyStatic, err := utils.DoHTTP(t.Context(), s.ListenerURL("/v1/shelves/static"), http.MethodGet, "", map[string]string{
-		"x-require-backend-auth": "true",
+		"x-require-backend-auth":        "true",
+		"x-expected-backend-auth-token": "fake-token-overlap-list-shelves",
 	})
 	if err != nil || statusStatic != http.StatusOK {
 		t.Fatalf("GET /v1/shelves/static with backend auth status = %d, err = %v, want %d (body: %q)", statusStatic, err, http.StatusOK, bodyStatic)
@@ -167,8 +223,15 @@ func TestOverlappingRoutesTokenInjection(t *testing.T) {
 	if err := util.JsonEqual(wantStatic, bodyStatic); err != nil {
 		t.Errorf("GET /v1/shelves/static JSON mismatch (got %q, want %q):\n%v", bodyStatic, wantStatic, err)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".ListShelves", 4); err != nil {
-		t.Errorf("GET /v1/shelves/static WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".ListShelves", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/static GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".ListShelves",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusOK,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/static VerifyReportRequest failed: %v", err)
 	}
 
 	// Parameterized /v1/shelves/100 (GetShelf, no JwtAudience) returns
@@ -179,8 +242,15 @@ func TestOverlappingRoutesTokenInjection(t *testing.T) {
 	if err != nil || statusWildAuth != http.StatusUnauthorized {
 		t.Fatalf("GET /v1/shelves/100 with backend auth status = %d, err = %v, want %d (body: %q)", statusWildAuth, err, http.StatusUnauthorized, bodyWildAuth)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".GetShelf", 4); err != nil {
-		t.Errorf("GET /v1/shelves/100 with backend auth WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".GetShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/100 with backend auth GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".GetShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusUnauthorized,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/100 with backend auth VerifyReportRequest failed: %v", err)
 	}
 
 	// Without x-require-backend-auth, /v1/shelves/100 succeeds on GetShelf.
@@ -192,8 +262,15 @@ func TestOverlappingRoutesTokenInjection(t *testing.T) {
 	if err := util.JsonEqual(wantWild, bodyWildOpen); err != nil {
 		t.Errorf("GET /v1/shelves/100 JSON mismatch (got %q, want %q):\n%v", bodyWildOpen, wantWild, err)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".GetShelf", 4); err != nil {
-		t.Errorf("GET /v1/shelves/100 WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".GetShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/100 GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".GetShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusOK,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/100 VerifyReportRequest failed: %v", err)
 	}
 
 	// Under --normalize_path=false, /v1/shelves/st%61tic bypasses static
@@ -205,19 +282,30 @@ func TestOverlappingRoutesTokenInjection(t *testing.T) {
 	if err != nil || statusRaw != http.StatusBadRequest {
 		t.Fatalf("GET /v1/shelves/st%%61tic with backend auth status = %d, err = %v, want %d (body: %q)", statusRaw, err, http.StatusBadRequest, bodyRaw)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".GetShelf", 4); err != nil {
-		t.Errorf("GET /v1/shelves/st%%61tic WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".GetShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("GET /v1/shelves/st%%61tic GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".GetShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusBadRequest,
+	}); err != nil {
+		t.Errorf("GET /v1/shelves/st%%61tic VerifyReportRequest failed: %v", err)
 	}
 }
 
-// TestOverlappingRoutesCustomVerbCreate verifies precedence between static and
-// parameterized custom-verb routes under raw path matching.
+// TestOverlappingRoutesCustomVerbCreate verifies precedence and per-route
+// token injection between static and parameterized custom-verb routes under raw
+// path matching.
 func TestOverlappingRoutesCustomVerbCreate(t *testing.T) {
 	s := setupTranscodingOverlapEnv(t)
 
-	// Static POST /v1/shelves/100:create routes to CreateShelf.
+	// Static POST /v1/shelves/100:create routes to CreateShelf and injects
+	// the CreateShelf audience token.
 	_, statusStatic, bodyStatic, err := utils.DoHTTP(t.Context(), s.ListenerURL("/v1/shelves/100:create"), http.MethodPost, `{"id":100,"theme":"CustomVerbStatic"}`, map[string]string{
-		"Content-Type": "application/json",
+		"Content-Type":                  "application/json",
+		"x-require-backend-auth":        "true",
+		"x-expected-backend-auth-token": "fake-token-overlap-create-shelf",
 	})
 	if err != nil || statusStatic != http.StatusOK {
 		t.Fatalf("POST /v1/shelves/100:create status = %d, err = %v, want %d (body: %q)", statusStatic, err, http.StatusOK, bodyStatic)
@@ -231,8 +319,18 @@ func TestOverlappingRoutesCustomVerbCreate(t *testing.T) {
 			t.Errorf("cleanup restore POST /v1/shelves/100:create status = %d, err = %v, want %d (body: %q)", status, err, http.StatusOK, body)
 			return
 		}
-		if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".CreateShelf", 4); err != nil {
-			t.Errorf("cleanup WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".CreateShelf", err)
+		scReqs, err := s.ServiceControlServer.GetRequests(1)
+		if err != nil {
+			t.Errorf("cleanup GetRequests(1) failed: %v", err)
+			return
+		}
+		if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+			OperationName:         bookstoreSvc + ".CreateShelf",
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodPost,
+			HTTPStatus:            http.StatusOK,
+		}); err != nil {
+			t.Errorf("cleanup VerifyReportRequest failed: %v", err)
 		}
 	})
 
@@ -240,8 +338,15 @@ func TestOverlappingRoutesCustomVerbCreate(t *testing.T) {
 	if err := util.JsonEqual(wantStatic, bodyStatic); err != nil {
 		t.Errorf("POST /v1/shelves/100:create JSON mismatch (got %q, want %q):\n%v", bodyStatic, wantStatic, err)
 	}
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".CreateShelf", 4); err != nil {
-		t.Errorf("POST /v1/shelves/100:create WaitForReportedOperation(%q) failed: %v", bookstoreSvc+".CreateShelf", err)
+	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+		t.Fatalf("POST /v1/shelves/100:create GetRequests(1) failed: %v", err)
+	} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+		OperationName:         bookstoreSvc + ".CreateShelf",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodPost,
+		HTTPStatus:            http.StatusOK,
+	}); err != nil {
+		t.Errorf("POST /v1/shelves/100:create VerifyReportRequest failed: %v", err)
 	}
 
 	// Parameterized POST /v1/shelves/200:create and raw percent-encoded
@@ -264,7 +369,9 @@ func TestOverlappingRoutesCustomVerbCreate(t *testing.T) {
 		},
 	} {
 		_, status, body, err := utils.DoHTTP(t.Context(), s.ListenerURL(tc.suffix), http.MethodPost, tc.req, map[string]string{
-			"Content-Type": "application/json",
+			"Content-Type":                  "application/json",
+			"x-require-backend-auth":        "true",
+			"x-expected-backend-auth-token": "fake-token-overlap-custom-verb",
 		})
 		if err != nil || status != http.StatusOK {
 			t.Errorf("POST %s status = %d, err = %v, want %d (body: %q)", tc.suffix, status, err, http.StatusOK, body)
@@ -273,8 +380,15 @@ func TestOverlappingRoutesCustomVerbCreate(t *testing.T) {
 		if err := util.JsonEqual(tc.want, body); err != nil {
 			t.Errorf("POST %s JSON mismatch (got %q, want %q):\n%v", tc.suffix, body, tc.want, err)
 		}
-		if _, err := s.ServiceControlServer.WaitForReportedOperation(bookstoreSvc+".CreateBookWithCustomVerb", 4); err != nil {
-			t.Errorf("POST %s WaitForReportedOperation(%q) failed: %v", tc.suffix, bookstoreSvc+".CreateBookWithCustomVerb", err)
+		if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
+			t.Fatalf("POST %s GetRequests(1) failed: %v", tc.suffix, err)
+		} else if err := utils.VerifyReportRequest(scReqs[0], utils.ServiceControlExpectation{
+			OperationName:         bookstoreSvc + ".CreateBookWithCustomVerb",
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodPost,
+			HTTPStatus:            http.StatusOK,
+		}); err != nil {
+			t.Errorf("POST %s VerifyReportRequest failed: %v", tc.suffix, err)
 		}
 	}
 }
@@ -282,57 +396,59 @@ func TestOverlappingRoutesCustomVerbCreate(t *testing.T) {
 func setupTranscodingOverlapEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
 	if sharedEnv != nil {
-		sharedEnv.ServiceControlServer.DrainRequests()
 		return sharedEnv
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWTranscodingOverlap, platform.GrpcBookstoreSidecar)
 	s.OverrideAuthentication(&confpb.Authentication{})
 
-	methods := []string{
-		"ListShelves",
-		"CreateShelf",
-		"GetShelf",
-		"ListBooks",
-		"GetBook",
-		"CreateBook",
-		"CreateBookWithCustomVerb",
+	methods := []struct {
+		name  string
+		token string
+	}{
+		{name: "ListShelves", token: "fake-token-overlap-list-shelves"},
+		{name: "CreateShelf", token: "fake-token-overlap-create-shelf"},
+		{name: "GetShelf"},
+		{name: "ListBooks", token: "fake-token-overlap-list-books"},
+		{name: "GetBook", token: "fake-token-overlap-get-book"},
+		{name: "CreateBook", token: "fake-token-overlap-create-book"},
+		{name: "CreateBookWithCustomVerb", token: "fake-token-overlap-custom-verb"},
 	}
+	mockMetadata := make(map[string]string, len(methods))
 	var usageRules []*confpb.UsageRule
 	var backendRules []*confpb.BackendRule
 	for _, m := range methods {
 		usageRules = append(usageRules, &confpb.UsageRule{
-			Selector:               bookstoreSvc + "." + m,
+			Selector:               bookstoreSvc + "." + m.name,
 			AllowUnregisteredCalls: true,
 		})
 		// Omit JwtAudience on GetShelf so token-injection tests verify
 		// per-route backend_auth differentiation between static
 		// ListShelves (/v1/shelves/static) and wildcard GetShelf
 		// (/v1/shelves/{shelf}).
-		if m != "GetShelf" {
+		if m.token != "" {
+			audience := "https://bookstore.example.com/" + m.name
+			mockMetadata[fmt.Sprintf("%s?format=standard&audience=%s", util.IdentityTokenPath, audience)] = m.token
 			backendRules = append(backendRules, &confpb.BackendRule{
-				Selector:       bookstoreSvc + "." + m,
-				Authentication: &confpb.BackendRule_JwtAudience{JwtAudience: "https://bookstore.example.com/" + m},
+				Selector:       bookstoreSvc + "." + m.name,
+				Authentication: &confpb.BackendRule_JwtAudience{JwtAudience: audience},
 			})
 		}
 	}
+	s.OverrideMockMetadata(mockMetadata, 0)
 	s.OverrideUsage(&confpb.Usage{Rules: usageRules})
 	s.AppendBackendRules(backendRules)
 
-	// Configure overlapping routes:
-	// - Exact /v1/shelves/static on ListShelves (alongside /v1/shelves) vs
-	//   /v1/shelves/{shelf=*} on GetShelf
+	// Append overlapping routes additively while preserving the base Bookstore
+	// HTTP rules (/v1/shelves, POST /v1/shelves, :registeredCustomVerb):
+	// - Exact /v1/shelves/static on ListShelves vs /v1/shelves/{shelf=*} on
+	//   GetShelf
 	// - Overlapping custom verb /v1/shelves/100:create on CreateShelf vs
 	//   /v1/shelves/{shelf}:create on CreateBookWithCustomVerb
 	s.AppendHttpRules([]*annotationspb.HttpRule{
 		{
 			Selector: bookstoreSvc + ".ListShelves",
-			Pattern:  &annotationspb.HttpRule_Get{Get: "/v1/shelves"},
-			AdditionalBindings: []*annotationspb.HttpRule{
-				{
-					Pattern: &annotationspb.HttpRule_Get{Get: "/v1/shelves/static"},
-				},
-			},
+			Pattern:  &annotationspb.HttpRule_Get{Get: "/v1/shelves/static"},
 		},
 		{
 			Selector: bookstoreSvc + ".CreateShelf",
@@ -341,14 +457,8 @@ func setupTranscodingOverlapEnv(t *testing.T) *env.TestEnv {
 		},
 		{
 			Selector: bookstoreSvc + ".CreateBookWithCustomVerb",
-			Pattern:  &annotationspb.HttpRule_Post{Post: "/v1/shelves/{shelf}:registeredCustomVerb"},
+			Pattern:  &annotationspb.HttpRule_Post{Post: "/v1/shelves/{shelf}:create"},
 			Body:     "book",
-			AdditionalBindings: []*annotationspb.HttpRule{
-				{
-					Pattern: &annotationspb.HttpRule_Post{Post: "/v1/shelves/{shelf}:create"},
-					Body:    "book",
-				},
-			},
 		},
 	})
 

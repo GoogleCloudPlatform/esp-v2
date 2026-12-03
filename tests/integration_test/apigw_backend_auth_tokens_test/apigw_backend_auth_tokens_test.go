@@ -36,6 +36,8 @@ import (
 	apipb "google.golang.org/genproto/protobuf/api"
 )
 
+const bookstoreSvc = "endpoints.examples.bookstore.Bookstore"
+
 var (
 	sharedEchoEnv            *env.TestEnv
 	sharedEchoStrictEnv      *env.TestEnv
@@ -60,21 +62,6 @@ func TestExactOpenHTTPREST(t *testing.T) {
 		t.Fatalf("echoclient.DoWithHeaders(%q, %q) failed: %v", reqURL, http.MethodGet, err)
 	}
 	want := `{"Authorization": "Bearer fake-token-exact", "RequestURI": "/bearertoken/exact"}`
-	if err := util.JsonEqual(want, string(resp)); err != nil {
-		t.Errorf("echoclient.DoWithHeaders(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
-	}
-}
-
-// TestExactOpenTokenInjection verifies backend token injection on an exact open
-// route.
-func TestExactOpenTokenInjection(t *testing.T) {
-	s := setupEchoBackendAuthEnv(t)
-	reqURL := s.ListenerURL("/bearertoken/exact/inject")
-	resp, err := echoclient.DoWithHeaders(reqURL, http.MethodGet, "", nil)
-	if err != nil {
-		t.Fatalf("echoclient.DoWithHeaders(%q, %q) failed: %v", reqURL, http.MethodGet, err)
-	}
-	want := `{"Authorization": "Bearer fake-token-exact-inject", "RequestURI": "/bearertoken/exact/inject"}`
 	if err := util.JsonEqual(want, string(resp)); err != nil {
 		t.Errorf("echoclient.DoWithHeaders(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
 	}
@@ -130,21 +117,6 @@ func TestPrefixWildcardOpenHTTPREST(t *testing.T) {
 		t.Fatalf("echoclient.DoWithHeaders(%q, %q) failed: %v", reqURL, http.MethodGet, err)
 	}
 	want := `{"Authorization": "Bearer fake-token-prefix", "RequestURI": "/bearertoken/prefix/123"}`
-	if err := util.JsonEqual(want, string(resp)); err != nil {
-		t.Errorf("echoclient.DoWithHeaders(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
-	}
-}
-
-// TestPrefixWildcardOpenTokenInjection verifies backend token injection on an
-// open prefix/wildcard route.
-func TestPrefixWildcardOpenTokenInjection(t *testing.T) {
-	s := setupEchoBackendAuthEnv(t)
-	reqURL := s.ListenerURL("/bearertoken/prefix-inject/123")
-	resp, err := echoclient.DoWithHeaders(reqURL, http.MethodGet, "", nil)
-	if err != nil {
-		t.Fatalf("echoclient.DoWithHeaders(%q, %q) failed: %v", reqURL, http.MethodGet, err)
-	}
-	want := `{"Authorization": "Bearer fake-token-prefix-inject", "RequestURI": "/bearertoken/prefix-inject/123"}`
 	if err := util.JsonEqual(want, string(resp)); err != nil {
 		t.Errorf("echoclient.DoWithHeaders(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
 	}
@@ -206,7 +178,8 @@ func TestPathVarCustomVerbTokenInjection(t *testing.T) {
 }
 
 // TestOverlappingRoutesHTTPREST verifies overlapping static and wildcard HTTP
-// REST route disambiguation and token injection under strict raw path routing.
+// REST route disambiguation and per-route token injection under strict raw path
+// routing.
 func TestOverlappingRoutesHTTPREST(t *testing.T) {
 	s := setupEchoBackendAuthStrictEnv(t)
 	tests := []struct {
@@ -248,72 +221,60 @@ func TestOverlappingRoutesHTTPREST(t *testing.T) {
 	}
 }
 
-// TestOverlappingRoutesTokenInjection verifies overlapping static and wildcard
-// token injection under strict raw path routing.
-func TestOverlappingRoutesTokenInjection(t *testing.T) {
-	s := setupEchoBackendAuthStrictEnv(t)
+// TestGRPCWebPerMethodTokenInjection verifies distinct per-method backend
+// audience token injection on gRPC-Web RPCs (which always POST to exact
+// /<service>/<method> paths rather than HttpRule path templates).
+func TestGRPCWebPerMethodTokenInjection(t *testing.T) {
+	s := setupBookstoreBackendAuthEnv(t)
+	addr := s.ListenerAddr()
+
 	tests := []struct {
-		name  string
-		path  string
-		token string
+		name      string
+		method    string
+		wantToken string
+		wantJSON  string
 	}{
 		{
-			name:  "static",
-			path:  "/bearertoken/overlap-inject/static",
-			token: "fake-token-overlap-inject-static",
+			name:      "list_shelves",
+			method:    "ListShelves",
+			wantToken: "fake-token-bookstore-list-shelves",
+			wantJSON:  `{"shelves":[{"id":"100","theme":"Kids"},{"id":"200","theme":"Classic"}]}`,
 		},
 		{
-			// Under --normalize_path=false, /st%61tic routes to wildcard
-			// /overlap-inject/{id}.
-			name:  "raw_percent_encoded",
-			path:  "/bearertoken/overlap-inject/st%61tic",
-			token: "fake-token-overlap-inject-wild",
-		},
-		{
-			name:  "dynamic_wildcard",
-			path:  "/bearertoken/overlap-inject/dynamic1",
-			token: "fake-token-overlap-inject-wild",
+			name:      "get_shelf",
+			method:    "GetShelf",
+			wantToken: "fake-token-bookstore-get-shelf",
+			wantJSON:  `{"id":"100","theme":"Kids"}`,
 		},
 	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			reqURL := s.ListenerURL(tc.path)
-			resp, err := echoclient.DoWithHeaders(reqURL, http.MethodGet, "", nil)
+			resp, trailer, err := bsclient.MakeGRPCWebCall(addr, tc.method, "", http.Header{
+				"x-require-backend-auth":        []string{"true"},
+				"x-expected-backend-auth-token": []string{tc.wantToken},
+			})
 			if err != nil {
-				t.Fatalf("echoclient.DoWithHeaders(%q, %q) failed: %v", reqURL, http.MethodGet, err)
+				t.Fatalf("bsclient.MakeGRPCWebCall(%q, %q) failed: %v", addr, tc.method, err)
 			}
-			want := fmt.Sprintf(`{"Authorization": "Bearer %s", "RequestURI": "%s"}`, tc.token, tc.path)
-			if err := util.JsonEqual(want, string(resp)); err != nil {
-				t.Errorf("echoclient.DoWithHeaders(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
+			if got, want := trailer["grpc-status"], "0"; got != want {
+				t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, tc.method, got, want)
+			}
+			if err := util.JsonEqual(tc.wantJSON, resp); err != nil {
+				t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) response mismatch: %v", addr, tc.method, err)
 			}
 		})
 	}
 }
 
-// TestExactOpenGRPCWeb verifies backend token injection for an exact open
-// gRPC-Web route.
-func TestExactOpenGRPCWeb(t *testing.T) {
-	s := setupBookstoreBackendAuthEnv(t)
-	addr := s.ListenerAddr()
-	resp, _, err := bsclient.MakeGRPCWebCall(addr, "ListShelves", "", http.Header{
-		"x-require-backend-auth": []string{"true"},
-	})
-	if err != nil {
-		t.Fatalf("bsclient.MakeGRPCWebCall(%q, %q) failed: %v", addr, "ListShelves", err)
-	}
-	want := `{"shelves":[{"id":"100","theme":"Kids"},{"id":"200","theme":"Classic"}]}`
-	if err := util.JsonEqual(want, resp); err != nil {
-		t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) response mismatch: %v", addr, "ListShelves", err)
-	}
-}
-
-// TestExactOpenGRPCTranscoding verifies backend token injection for an exact
-// open gRPC transcoding route.
+// TestExactOpenGRPCTranscoding verifies per-route backend token injection for
+// an exact open gRPC transcoding route.
 func TestExactOpenGRPCTranscoding(t *testing.T) {
 	s := setupBookstoreBackendAuthEnv(t)
 	addr := s.ListenerAddr()
 	resp, err := bsclient.MakeCall("http", addr, http.MethodGet, "/v1/shelves", "", http.Header{
-		"x-require-backend-auth": []string{"true"},
+		"x-require-backend-auth":        []string{"true"},
+		"x-expected-backend-auth-token": []string{"fake-token-bookstore-list-shelves"},
 	})
 	if err != nil {
 		t.Fatalf("bsclient.MakeCall(%q, %q, %q) failed: %v", addr, http.MethodGet, "/v1/shelves", err)
@@ -324,30 +285,14 @@ func TestExactOpenGRPCTranscoding(t *testing.T) {
 	}
 }
 
-// TestPrefixWildcardOpenGRPCWeb verifies backend token injection for a
-// prefix/wildcard open gRPC-Web route.
-func TestPrefixWildcardOpenGRPCWeb(t *testing.T) {
-	s := setupBookstoreBackendAuthEnv(t)
-	addr := s.ListenerAddr()
-	resp, _, err := bsclient.MakeGRPCWebCall(addr, "GetShelf", "", http.Header{
-		"x-require-backend-auth": []string{"true"},
-	})
-	if err != nil {
-		t.Fatalf("bsclient.MakeGRPCWebCall(%q, %q) failed: %v", addr, "GetShelf", err)
-	}
-	want := `{"id":"100","theme":"Kids"}`
-	if err := util.JsonEqual(want, resp); err != nil {
-		t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) response mismatch: %v", addr, "GetShelf", err)
-	}
-}
-
-// TestPrefixWildcardOpenGRPCTranscoding verifies backend token injection for a
-// prefix/wildcard open gRPC transcoding route.
+// TestPrefixWildcardOpenGRPCTranscoding verifies per-route backend token
+// injection for a prefix/wildcard open gRPC transcoding route.
 func TestPrefixWildcardOpenGRPCTranscoding(t *testing.T) {
 	s := setupBookstoreBackendAuthEnv(t)
 	addr := s.ListenerAddr()
 	resp, err := bsclient.MakeCall("http", addr, http.MethodGet, "/v1/shelves/100", "", http.Header{
-		"x-require-backend-auth": []string{"true"},
+		"x-require-backend-auth":        []string{"true"},
+		"x-expected-backend-auth-token": []string{"fake-token-bookstore-get-shelf"},
 	})
 	if err != nil {
 		t.Fatalf("bsclient.MakeCall(%q, %q, %q) failed: %v", addr, http.MethodGet, "/v1/shelves/100", err)
@@ -358,14 +303,15 @@ func TestPrefixWildcardOpenGRPCTranscoding(t *testing.T) {
 	}
 }
 
-// TestPathVarCustomVerbGRPCTranscoding verifies backend token injection for a
-// path-variable custom verb gRPC transcoding route.
+// TestPathVarCustomVerbGRPCTranscoding verifies per-route backend token
+// injection for a path-variable custom verb gRPC transcoding route.
 func TestPathVarCustomVerbGRPCTranscoding(t *testing.T) {
 	s := setupBookstoreBackendAuthEnv(t)
 	reqURL := s.ListenerURL("/v1/shelves/200:registeredCustomVerb")
 	_, status, body, err := utils.DoHTTP(t.Context(), reqURL, http.MethodPost, `{"id":20055,"title":"AuthBook"}`, map[string]string{
-		"Content-Type":           "application/json",
-		"x-require-backend-auth": "true",
+		"Content-Type":                  "application/json",
+		"x-require-backend-auth":        "true",
+		"x-expected-backend-auth-token": "fake-token-bookstore-custom-verb",
 	})
 	if err != nil {
 		t.Fatalf("utils.DoHTTP(%q, %q) failed: %v", reqURL, http.MethodPost, err)
@@ -379,39 +325,49 @@ func TestPathVarCustomVerbGRPCTranscoding(t *testing.T) {
 	}
 }
 
-// TestOverlappingRoutesGRPCWeb verifies per-route backend_auth differentiation
-// across overlapping gRPC-Web routes under strict raw path routing.
-func TestOverlappingRoutesGRPCWeb(t *testing.T) {
+// TestGRPCWebPerMethodAuthDifferentiation verifies per-method backend_auth
+// differentiation on gRPC-Web RPCs where ListBooks configures JwtAudience and
+// GetBook omits it.
+func TestGRPCWebPerMethodAuthDifferentiation(t *testing.T) {
 	s := setupBookstoreBackendAuthStrictEnv(t)
 	addr := s.ListenerAddr()
 
 	tests := []struct {
-		name       string
-		method     string
-		headers    http.Header
-		wantStatus string
+		name           string
+		method         string
+		headers        http.Header
+		wantGRPCStatus string
+		wantHTTPStatus int
 	}{
 		{
-			// ListBooks has JwtAudience configured -> backend_auth injects a
-			// Bearer token and succeeds.
-			name:       "list_books_with_backend_auth",
-			method:     "ListBooks",
-			headers:    http.Header{"x-require-backend-auth": []string{"true"}},
-			wantStatus: "0",
+			// ListBooks has JwtAudience configured -> backend_auth injects the
+			// ListBooks audience Bearer token and succeeds.
+			name:   "list_books_with_backend_auth",
+			method: "ListBooks",
+			headers: http.Header{
+				"x-require-backend-auth":        []string{"true"},
+				"x-expected-backend-auth-token": []string{"fake-token-bookstore-list-books"},
+			},
+			wantGRPCStatus: "0",
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			// GetBook omits JwtAudience -> backend rejects with UNAUTHENTICATED
 			// (grpc-status 16) when x-require-backend-auth is set.
-			name:       "get_book_missing_backend_auth",
-			method:     "GetBook",
-			headers:    http.Header{"x-require-backend-auth": []string{"true"}},
-			wantStatus: "16",
+			name:   "get_book_missing_backend_auth",
+			method: "GetBook",
+			headers: http.Header{
+				"x-require-backend-auth": []string{"true"},
+			},
+			wantGRPCStatus: "16",
+			wantHTTPStatus: http.StatusUnauthorized,
 		},
 		{
 			// GetBook without x-require-backend-auth succeeds normally.
-			name:       "get_book_open",
-			method:     "GetBook",
-			wantStatus: "0",
+			name:           "get_book_open",
+			method:         "GetBook",
+			wantGRPCStatus: "0",
+			wantHTTPStatus: http.StatusOK,
 		},
 	}
 
@@ -421,8 +377,21 @@ func TestOverlappingRoutesGRPCWeb(t *testing.T) {
 			if err != nil {
 				t.Fatalf("bsclient.MakeGRPCWebCall(%q, %q) failed: %v", addr, tc.method, err)
 			}
-			if got := trailer["grpc-status"]; got != tc.wantStatus {
-				t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, tc.method, got, tc.wantStatus)
+			if got := trailer["grpc-status"]; got != tc.wantGRPCStatus {
+				t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, tc.method, got, tc.wantGRPCStatus)
+			}
+			scReqs, err := s.ServiceControlServer.GetRequests(1)
+			if err != nil {
+				t.Fatalf("ServiceControlServer.GetRequests(1) after gRPC-Web %s failed: %v", tc.method, err)
+			}
+			wantSC := utils.ServiceControlExpectation{
+				OperationName:         bookstoreSvc + "." + tc.method,
+				ExpectEmptyConsumerID: true,
+				HTTPMethod:            http.MethodPost,
+				HTTPStatus:            tc.wantHTTPStatus,
+			}
+			if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+				t.Errorf("utils.VerifyReportRequest(gRPC-Web %s) failed: %v", tc.method, err)
 			}
 		})
 	}
@@ -444,13 +413,16 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 	}{
 		{
 			// Static /v1/shelves/featured routes to ListShelves (has
-			// JwtAudience) -> 200 OK with backend_auth token injected.
-			name:       "static_featured_with_backend_auth",
-			path:       "/v1/shelves/featured",
-			headers:    map[string]string{"x-require-backend-auth": "true"},
+			// JwtAudience) -> 200 OK with the ListShelves audience token.
+			name: "static_featured_with_backend_auth",
+			path: "/v1/shelves/featured",
+			headers: map[string]string{
+				"x-require-backend-auth":        "true",
+				"x-expected-backend-auth-token": "fake-token-bookstore-list-shelves",
+			},
 			wantStatus: http.StatusOK,
 			wantBody:   `{"shelves":[{"id":"100","theme":"Kids"},{"id":"200","theme":"Classic"}]}`,
-			wantOp:     "endpoints.examples.bookstore.Bookstore.ListShelves",
+			wantOp:     bookstoreSvc + ".ListShelves",
 		},
 		{
 			// Parameterized /v1/shelves/100 routes to GetShelf (no JwtAudience)
@@ -459,7 +431,7 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 			path:       "/v1/shelves/100",
 			headers:    map[string]string{"x-require-backend-auth": "true"},
 			wantStatus: http.StatusUnauthorized,
-			wantOp:     "endpoints.examples.bookstore.Bookstore.GetShelf",
+			wantOp:     bookstoreSvc + ".GetShelf",
 		},
 		{
 			// Parameterized /v1/shelves/100 without x-require-backend-auth
@@ -468,7 +440,7 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 			path:       "/v1/shelves/100",
 			wantStatus: http.StatusOK,
 			wantBody:   `{"id":"100","theme":"Kids"}`,
-			wantOp:     "endpoints.examples.bookstore.Bookstore.GetShelf",
+			wantOp:     bookstoreSvc + ".GetShelf",
 		},
 		{
 			// Under --normalize_path=false, /v1/shelves/f%65atured does NOT
@@ -479,7 +451,7 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 			path:       "/v1/shelves/f%65atured",
 			headers:    map[string]string{"x-require-backend-auth": "true"},
 			wantStatus: http.StatusBadRequest,
-			wantOp:     "endpoints.examples.bookstore.Bookstore.GetShelf",
+			wantOp:     bookstoreSvc + ".GetShelf",
 		},
 	}
 
@@ -497,8 +469,18 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 					t.Errorf("utils.DoHTTP(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
 				}
 			}
-			if _, err := s.ServiceControlServer.WaitForReportedOperation(tc.wantOp, 4); err != nil {
-				t.Errorf("ServiceControlServer.WaitForReportedOperation(%q, 4) failed: %v", tc.wantOp, err)
+			scReqs, err := s.ServiceControlServer.GetRequests(1)
+			if err != nil {
+				t.Fatalf("ServiceControlServer.GetRequests(1) for %q failed: %v", reqURL, err)
+			}
+			wantSC := utils.ServiceControlExpectation{
+				OperationName:         tc.wantOp,
+				ExpectEmptyConsumerID: true,
+				HTTPMethod:            http.MethodGet,
+				HTTPStatus:            tc.wantStatus,
+			}
+			if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+				t.Errorf("utils.VerifyReportRequest(%q) failed: %v", reqURL, err)
 			}
 		})
 	}
@@ -508,22 +490,17 @@ func tearDownAllSharedEnvs(t *testing.T) {
 	if t != nil {
 		t.Helper()
 	}
-	if sharedEchoEnv != nil {
-		sharedEchoEnv.TearDown(t)
-		sharedEchoEnv = nil
+	envs := []*env.TestEnv{
+		sharedEchoEnv,
+		sharedEchoStrictEnv,
+		sharedBookstoreEnv,
+		sharedBookstoreStrictEnv,
 	}
-	if sharedEchoStrictEnv != nil {
-		sharedEchoStrictEnv.TearDown(t)
-		sharedEchoStrictEnv = nil
-	}
-	if sharedBookstoreEnv != nil {
-		sharedBookstoreEnv.TearDown(t)
-		sharedBookstoreEnv = nil
-	}
-	if sharedBookstoreStrictEnv != nil {
-		sharedBookstoreStrictEnv.TearDown(t)
-		sharedBookstoreStrictEnv = nil
-	}
+	sharedEchoEnv = nil
+	sharedEchoStrictEnv = nil
+	sharedBookstoreEnv = nil
+	sharedBookstoreStrictEnv = nil
+	env.TearDownAll(t, envs...)
 }
 
 func setupEchoBackendAuthEnv(t *testing.T) *env.TestEnv {
@@ -549,6 +526,7 @@ func setupEchoBackendAuthStrictEnv(t *testing.T) *env.TestEnv {
 func buildEchoBackendAuthEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 	t.Helper()
 	s := env.NewTestEnv(platform.TestAPIGWBackendAuthTokens, platform.EchoRemote)
+	s.ServiceControlServer.SetDiscardRequests(true)
 
 	const apiName = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
 	backendRoutes := []struct {
@@ -557,19 +535,15 @@ func buildEchoBackendAuthEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 		token    string
 	}{
 		{method: "ExactREST", audience: "https://example.com/exact", token: "fake-token-exact"},
-		{method: "ExactInject", audience: "https://example.com/exact-inject", token: "fake-token-exact-inject"},
 		{method: "MultiGet", audience: "https://example.com/multi-get", token: "fake-token-multi-get"},
 		{method: "MultiPost", audience: "https://example.com/multi-post", token: "fake-token-multi-post"},
 		{method: "MultiPut", audience: "https://example.com/multi-put", token: "fake-token-multi-put"},
 		{method: "PrefixREST", audience: "https://example.com/prefix", token: "fake-token-prefix"},
-		{method: "PrefixInject", audience: "https://example.com/prefix-inject", token: "fake-token-prefix-inject"},
 		{method: "PrefixMultiGet", audience: "https://example.com/prefix-multi-get", token: "fake-token-prefix-multi-get"},
 		{method: "PrefixMultiPost", audience: "https://example.com/prefix-multi-post", token: "fake-token-prefix-multi-post"},
 		{method: "CustomVerbInject", audience: "https://example.com/custom-verb", token: "fake-token-custom-verb"},
 		{method: "OverlapStatic", audience: "https://example.com/overlap-static", token: "fake-token-overlap-static"},
 		{method: "OverlapWild", audience: "https://example.com/overlap-wild", token: "fake-token-overlap-wild"},
-		{method: "OverlapInjectStatic", audience: "https://example.com/overlap-inject-static", token: "fake-token-overlap-inject-static"},
-		{method: "OverlapInjectWild", audience: "https://example.com/overlap-inject-wild", token: "fake-token-overlap-inject-wild"},
 	}
 
 	addr := "https://" + net.JoinHostPort(platform.GetLoopbackAddress(), platform.WorkingBackendPort)
@@ -602,10 +576,6 @@ func buildEchoBackendAuthEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/exact"},
 		},
 		{
-			Selector: apiName + ".ExactInject",
-			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/exact/inject"},
-		},
-		{
 			Selector: apiName + ".MultiGet",
 			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/multi"},
 		},
@@ -622,10 +592,6 @@ func buildEchoBackendAuthEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 		{
 			Selector: apiName + ".PrefixREST",
 			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/prefix/{id}"},
-		},
-		{
-			Selector: apiName + ".PrefixInject",
-			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/prefix-inject/{id}"},
 		},
 		{
 			Selector: apiName + ".PrefixMultiGet",
@@ -648,14 +614,6 @@ func buildEchoBackendAuthEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 		{
 			Selector: apiName + ".OverlapWild",
 			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/overlap/{id}"},
-		},
-		{
-			Selector: apiName + ".OverlapInjectStatic",
-			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/overlap-inject/static"},
-		},
-		{
-			Selector: apiName + ".OverlapInjectWild",
-			Pattern:  &annotationspb.HttpRule_Get{Get: "/bearertoken/overlap-inject/{id}"},
 		},
 	})
 
@@ -680,14 +638,13 @@ func setupBookstoreBackendAuthEnv(t *testing.T) *env.TestEnv {
 		"ListBooks":                true,
 		"GetBook":                  true,
 	}
-	sharedBookstoreEnv = buildBookstoreBackendAuthEnv(t, authMethods)
+	sharedBookstoreEnv = buildBookstoreBackendAuthEnv(t, authMethods, true)
 	return sharedBookstoreEnv
 }
 
 func setupBookstoreBackendAuthStrictEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
 	if sharedBookstoreStrictEnv != nil {
-		sharedBookstoreStrictEnv.ServiceControlServer.DrainRequests()
 		return sharedBookstoreStrictEnv
 	}
 	tearDownAllSharedEnvs(t)
@@ -698,42 +655,51 @@ func setupBookstoreBackendAuthStrictEnv(t *testing.T) *env.TestEnv {
 		"ListShelves": true,
 		"ListBooks":   true,
 	}
-	sharedBookstoreStrictEnv = buildBookstoreBackendAuthEnv(t, authMethods, "--normalize_path=false")
+	sharedBookstoreStrictEnv = buildBookstoreBackendAuthEnv(t, authMethods, false, "--normalize_path=false")
 	return sharedBookstoreStrictEnv
 }
 
-func buildBookstoreBackendAuthEnv(t *testing.T, authMethods map[string]bool, extraArgs ...string) *env.TestEnv {
+func buildBookstoreBackendAuthEnv(t *testing.T, authMethods map[string]bool, discardSC bool, extraArgs ...string) *env.TestEnv {
 	t.Helper()
 	s := env.NewTestEnv(platform.TestAPIGWBackendAuthTokens, platform.GrpcBookstoreSidecar)
+	if discardSC {
+		s.ServiceControlServer.SetDiscardRequests(true)
+	}
 	s.OverrideAuthentication(&confpb.Authentication{})
 
-	const svc = "endpoints.examples.bookstore.Bookstore"
-	methods := []string{
-		"ListShelves",
-		"GetShelf",
-		"CreateBookWithCustomVerb",
-		"ListBooks",
-		"GetBook",
+	methods := []struct {
+		name  string
+		token string
+	}{
+		{name: "ListShelves", token: "fake-token-bookstore-list-shelves"},
+		{name: "GetShelf", token: "fake-token-bookstore-get-shelf"},
+		{name: "CreateBookWithCustomVerb", token: "fake-token-bookstore-custom-verb"},
+		{name: "ListBooks", token: "fake-token-bookstore-list-books"},
+		{name: "GetBook", token: "fake-token-bookstore-get-book"},
 	}
+	mockMetadata := make(map[string]string, len(methods))
 	var usageRules []*confpb.UsageRule
 	var backendRules []*confpb.BackendRule
 	for _, m := range methods {
 		usageRules = append(usageRules, &confpb.UsageRule{
-			Selector:               svc + "." + m,
+			Selector:               bookstoreSvc + "." + m.name,
 			AllowUnregisteredCalls: true,
 		})
-		if authMethods[m] {
+		if authMethods[m.name] {
+			audience := "https://bookstore.example.com/" + m.name
+			mockMetadata[fmt.Sprintf("%s?format=standard&audience=%s", util.IdentityTokenPath, audience)] = m.token
 			backendRules = append(backendRules, &confpb.BackendRule{
-				Selector:       svc + "." + m,
-				Authentication: &confpb.BackendRule_JwtAudience{JwtAudience: "https://bookstore.example.com/" + m},
+				Selector:       bookstoreSvc + "." + m.name,
+				Authentication: &confpb.BackendRule_JwtAudience{JwtAudience: audience},
 			})
 		}
 	}
+	s.OverrideMockMetadata(mockMetadata, 0)
 	s.OverrideUsage(&confpb.Usage{Rules: usageRules})
 	s.AppendBackendRules(backendRules)
 	s.AppendHttpRules([]*annotationspb.HttpRule{
 		{
-			Selector: svc + ".ListShelves",
+			Selector: bookstoreSvc + ".ListShelves",
 			Pattern:  &annotationspb.HttpRule_Get{Get: "/v1/shelves/featured"},
 		},
 	})

@@ -286,6 +286,7 @@ func TestTracingSampleRate(t *testing.T) {
 	time.Sleep(5 * time.Second)
 	tests := []struct {
 		desc              string
+		testId            uint16
 		clientProtocol    string
 		httpMethod        string
 		tracingSampleRate float32
@@ -295,6 +296,7 @@ func TestTracingSampleRate(t *testing.T) {
 	}{
 		{
 			desc:              "A single request with sample rate 1.0 has 1 span",
+			testId:            platform.TestTracingSampleRate,
 			clientProtocol:    "http",
 			httpMethod:        "GET",
 			tracingSampleRate: 1,
@@ -304,6 +306,7 @@ func TestTracingSampleRate(t *testing.T) {
 		},
 		{
 			desc:              "20 requests with sample rate 0.0 has 0 spans",
+			testId:            platform.TestTracingSampleRateZero,
 			clientProtocol:    "http",
 			httpMethod:        "GET",
 			tracingSampleRate: 0,
@@ -315,6 +318,7 @@ func TestTracingSampleRate(t *testing.T) {
 			// Don't make too many requests, as Envoy will batch writes with multiple minutes of delay.
 			// Binomial distribution tells us this test has < 0.3% chance of a false negative.
 			desc:              "10 requests with sample rate 0.1 has [0, 4] spans",
+			testId:            platform.TestTracingSampleRateLow,
 			clientProtocol:    "http",
 			httpMethod:        "GET",
 			tracingSampleRate: 0.1,
@@ -326,6 +330,7 @@ func TestTracingSampleRate(t *testing.T) {
 			// Don't make too many requests, as Envoy will batch writes with multiple minutes of delay.
 			// Binomial distribution tells us this test has < 0.3% chance of a false negative.
 			desc:              "5 requests with sample rate 0.9 has [2, 5] spans",
+			testId:            platform.TestTracingSampleRateHigh,
 			clientProtocol:    "http",
 			httpMethod:        "GET",
 			tracingSampleRate: 0.9,
@@ -335,10 +340,10 @@ func TestTracingSampleRate(t *testing.T) {
 		},
 	}
 
-	for i, tc := range tests {
+	for _, tc := range tests {
 		// Place in closure to allow deferring in loop.
 		func() {
-			s := env.NewTestEnv(uint16(200+i*2), platform.GrpcBookstoreSidecar)
+			s := env.NewTestEnv(tc.testId, platform.GrpcBookstoreSidecar)
 			s.SetupFakeTraceServer(tc.tracingSampleRate)
 
 			defer s.TearDown(t)
@@ -435,6 +440,7 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 
 	testData := []struct {
 		desc          string
+		testId        uint16
 		confArgs      []string
 		requestHeader map[string]string
 		// Headers wanted in the response.
@@ -443,7 +449,8 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 		notWantRespHeaders map[string]string
 	}{
 		{
-			desc: "trace context propagation is disabled, all headers are preserved",
+			desc:   "trace context propagation is disabled, all headers are preserved",
+			testId: platform.TestTraceContextPropagationHeaders,
 			confArgs: append([]string{
 				"--tracing_incoming_context=",
 				"--tracing_outgoing_context=",
@@ -456,7 +463,8 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 			},
 		},
 		{
-			desc: "traceparent context propagation is enabled, the trace id is preserved",
+			desc:   "traceparent context propagation is enabled, the trace id is preserved",
+			testId: platform.TestTraceContextPropagationHeadersTraceparent,
 			confArgs: append([]string{
 				"--tracing_incoming_context=traceparent",
 				"--tracing_outgoing_context=traceparent",
@@ -474,7 +482,8 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 			},
 		},
 		{
-			desc: "x-cloud-trace-context context propagation is enabled, the trace id is preserved",
+			desc:   "x-cloud-trace-context context propagation is enabled, the trace id is preserved",
+			testId: platform.TestTraceContextPropagationHeadersCloudTrace,
 			confArgs: append([]string{
 				"--tracing_incoming_context=x-cloud-trace-context",
 				"--tracing_outgoing_context=x-cloud-trace-context",
@@ -492,7 +501,8 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 			},
 		},
 		{
-			desc: "traceparent context propagation is enabled for outgoing only, so the incoming header is fully overwritten",
+			desc:   "traceparent context propagation is enabled for outgoing only, so the incoming header is fully overwritten",
+			testId: platform.TestTraceContextPropagationHeadersOutgoingOnly,
 			confArgs: append([]string{
 				"--tracing_incoming_context=",
 				"--tracing_outgoing_context=traceparent",
@@ -510,7 +520,8 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 			},
 		},
 		{
-			desc: "When multiple context propagation are enabled, only the first match is used.",
+			desc:   "When multiple context propagation are enabled, only the first match is used.",
+			testId: platform.TestTraceContextPropagationHeadersMultiFirst,
 			confArgs: append([]string{
 				"--tracing_incoming_context=traceparent,x-cloud-trace-context",
 				"--tracing_outgoing_context=traceparent,x-cloud-trace-context",
@@ -529,7 +540,8 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 			},
 		},
 		{
-			desc: "When multiple context propagation are enabled, the second one is matched when the first is missing.",
+			desc:   "When multiple context propagation are enabled, the second one is matched when the first is missing.",
+			testId: platform.TestTraceContextPropagationHeadersMultiSecond,
 			confArgs: append([]string{
 				"--tracing_incoming_context=traceparent,x-cloud-trace-context",
 				"--tracing_outgoing_context=traceparent,x-cloud-trace-context",
@@ -551,10 +563,10 @@ func TestTraceContextPropagationHeaders(t *testing.T) {
 		// grpc-trace-bin is not tested, it's difficult to test.
 		// We should be safe, opencensus has tests for this.
 	}
-	for i, tc := range testData {
+	for _, tc := range testData {
 		t.Run(tc.desc, func(t *testing.T) {
 
-			s := env.NewTestEnv(uint16(180+i*2), platform.EchoRemote)
+			s := env.NewTestEnv(tc.testId, platform.EchoRemote)
 			s.SetupFakeTraceServer(1)
 			defer s.TearDown(t)
 			if err := s.Setup(tc.confArgs); err != nil {

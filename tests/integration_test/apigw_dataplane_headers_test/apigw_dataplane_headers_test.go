@@ -133,6 +133,7 @@ func TestRequestSmugglingCLTE(t *testing.T) {
 	addr := s.ListenerAddr()
 	rawReq := fmt.Sprintf("POST /echoHeader HTTP/1.1\r\n"+
 		"Host: %s\r\n"+
+		"Connection: close\r\n"+
 		"Content-Length: 5\r\n"+
 		"Transfer-Encoding: chunked\r\n"+
 		"\r\n"+
@@ -228,6 +229,7 @@ func setupDataplaneHeadersEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWDataplaneHeaders, platform.EchoSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	const svc = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
 
 	s.OverrideAuthentication(&confpb.Authentication{

@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -89,49 +90,58 @@ func TestMalformedJSONPayload(t *testing.T) {
 	}
 }
 
-// TestPayloadExceedingLimits verifies handling of payloads exceeding 30MB.
+// TestPayloadExceedingLimits verifies that a JSON request body exceeding the
+// 4 MiB gRPC max receive message size limit of GrpcBookstoreSidecar is
+// rejected cleanly without crashing the proxy.
 func TestPayloadExceedingLimits(t *testing.T) {
 	s := setupDataplanePayloadsEnv(t)
 	targetURL := s.ListenerURL("/v1/shelves")
 
 	const (
-		payloadSize = 35 * 1024 * 1024
+		payloadSize = 5 * 1024 * 1024
 		prefix      = `{"theme":"`
 		suffix      = `"}`
 	)
-	var b strings.Builder
-	b.Grow(payloadSize)
-	b.WriteString(prefix)
-	padLen := payloadSize - len(prefix) - len(suffix)
-	chunk := strings.Repeat("a", 64*1024)
-	for padLen >= len(chunk) {
-		b.WriteString(chunk)
-		padLen -= len(chunk)
+	reader := &repeatingJSONReader{
+		prefix: prefix,
+		suffix: suffix,
+		padLen: payloadSize - int64(len(prefix)) - int64(len(suffix)),
 	}
-	if padLen > 0 {
-		b.WriteString(chunk[:padLen])
-	}
-	b.WriteString(suffix)
-	largePayload := b.String()
 
-	_, status, body, err := utils.DoHTTP(t.Context(), targetURL, http.MethodPost, largePayload, map[string]string{
-		"Content-Type": "application/json",
-	})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, targetURL, reader)
 	if err != nil {
-		t.Fatalf("POST /v1/shelves (35MB payload) failed: %v", err)
+		t.Fatalf("http.NewRequestWithContext(POST %q) failed: %v", targetURL, err)
 	}
-	// A 35MB body either triggers Envoy's grpc_json_transcoder internal
-	// buffer limit (HTTP 413 Payload Too Large) or streams to
-	// GrpcBookstoreSidecar, which rejects it at the 4MB gRPC max receive
-	// message size limit with codes.ResourceExhausted mapped to HTTP 429
-	// Too Many Requests.
-	if status != http.StatusTooManyRequests && status != http.StatusRequestEntityTooLarge {
-		t.Errorf("POST /v1/shelves (35MB payload) status = %d, want %d or %d (body: %q)", status, http.StatusTooManyRequests, http.StatusRequestEntityTooLarge, body)
+	req.ContentLength = reader.totalLen()
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Expect", "100-continue")
+
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatalf("POST /v1/shelves (5 MiB payload) failed: %v", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading response body for 5 MiB POST /v1/shelves failed: %v", err)
+	}
+	body := string(bodyBytes)
+
+	// A ~5 MiB JSON body exceeds GrpcBookstoreSidecar's default 4 MiB gRPC
+	// MaxRecvMsgSize (codes.ResourceExhausted -> HTTP 429 Too Many
+	// Requests) or triggers Envoy's transcoder buffer limit (HTTP 413
+	// Payload Too Large).
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("POST /v1/shelves (5 MiB payload) status = %d, want %d or %d (body: %q)", resp.StatusCode, http.StatusTooManyRequests, http.StatusRequestEntityTooLarge, body)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests && !strings.Contains(body, "received message larger than max") {
+		t.Errorf("POST /v1/shelves (5 MiB payload) 429 body = %q, want substring %q", body, "received message larger than max")
 	}
 }
 
-// TestTruncatedChunkedBody verifies that an aborted chunked request does not
-// impair proxy health for subsequent requests.
+// TestTruncatedChunkedBody verifies that a truncated chunked request closed
+// via half-close (FIN) is handled cleanly by Envoy and does not impair proxy
+// health for subsequent requests.
 func TestTruncatedChunkedBody(t *testing.T) {
 	s := setupDataplanePayloadsEnv(t)
 	addr := s.ListenerAddr()
@@ -142,11 +152,12 @@ func TestTruncatedChunkedBody(t *testing.T) {
 	}
 	defer conn.Close()
 
-	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatalf("conn.SetWriteDeadline failed: %v", err)
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("conn.SetDeadline failed: %v", err)
 	}
 	partialChunkedReq := fmt.Sprintf("POST /v1/shelves HTTP/1.1\r\n"+
 		"Host: %s\r\n"+
+		"Connection: close\r\n"+
 		"Transfer-Encoding: chunked\r\n"+
 		"Content-Type: application/json\r\n"+
 		"\r\n"+
@@ -154,6 +165,20 @@ func TestTruncatedChunkedBody(t *testing.T) {
 		"{\"partial_data\":\r\n", addr)
 	if _, err := conn.Write([]byte(partialChunkedReq)); err != nil {
 		t.Fatalf("conn.Write(partial chunked request) failed: %v", err)
+	}
+	tcpConn, ok := conn.(*net.TCPConn)
+	if !ok {
+		t.Fatalf("DialContext(tcp, %q) returned %T, want *net.TCPConn", addr, conn)
+	}
+	if err := tcpConn.CloseWrite(); err != nil {
+		t.Fatalf("tcpConn.CloseWrite() failed: %v", err)
+	}
+	rawResp, readErr := io.ReadAll(conn)
+	if readErr != nil {
+		t.Errorf("io.ReadAll(truncated chunked conn) failed: %v (partial response: %q)", readErr, string(rawResp))
+	}
+	if len(rawResp) > 0 && !strings.HasPrefix(string(rawResp), "HTTP/1.1 4") {
+		t.Errorf("truncated chunked response = %q, want clean EOF or HTTP 4xx error", string(rawResp))
 	}
 	if err := conn.Close(); err != nil {
 		t.Errorf("conn.Close() failed: %v", err)
@@ -220,6 +245,7 @@ func setupDataplanePayloadsEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWDataplanePayloads, platform.GrpcBookstoreSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.OverrideAuthentication(&confpb.Authentication{})
 	s.OverrideUsage(&confpb.Usage{
 		Rules: []*confpb.UsageRule{
@@ -236,4 +262,58 @@ func setupDataplanePayloadsEnv(t *testing.T) *env.TestEnv {
 	}
 	sharedEnv = s
 	return sharedEnv
+}
+
+// repeatingJSONReader streams `prefix` + `padLen` copies of `'a'` + `suffix`
+// without allocating the full payload in memory.
+type repeatingJSONReader struct {
+	prefix string
+	suffix string
+	padLen int64
+	offset int64
+}
+
+func (r *repeatingJSONReader) totalLen() int64 {
+	return int64(len(r.prefix)) + r.padLen + int64(len(r.suffix))
+}
+
+func (r *repeatingJSONReader) Read(p []byte) (int, error) {
+	total := r.totalLen()
+	if r.offset >= total {
+		return 0, io.EOF
+	}
+	n := 0
+	prefixEnd := int64(len(r.prefix))
+	padEnd := prefixEnd + r.padLen
+	for len(p) > 0 && r.offset < total {
+		switch {
+		case r.offset < prefixEnd:
+			copied := copy(p, r.prefix[r.offset:])
+			r.offset += int64(copied)
+			p = p[copied:]
+			n += copied
+		case r.offset < padEnd:
+			rem := padEnd - r.offset
+			chunk := len(p)
+			if int64(chunk) > rem {
+				chunk = int(rem)
+			}
+			for i := 0; i < chunk; i++ {
+				p[i] = 'a'
+			}
+			r.offset += int64(chunk)
+			p = p[chunk:]
+			n += chunk
+		default:
+			suffixOff := r.offset - padEnd
+			copied := copy(p, r.suffix[suffixOff:])
+			r.offset += int64(copied)
+			p = p[copied:]
+			n += copied
+		}
+	}
+	if r.offset >= total {
+		return n, io.EOF
+	}
+	return n, nil
 }

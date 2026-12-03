@@ -18,8 +18,11 @@
 package apigw_service_control_norm_test
 
 import (
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +34,22 @@ import (
 	confpb "google.golang.org/genproto/googleapis/api/serviceconfig"
 )
 
-const echoOperation = "1.echo_api_endpoints_cloudesf_testing_cloud_goog.Echo"
+const (
+	echoOperation        = "1.echo_api_endpoints_cloudesf_testing_cloud_goog.Echo"
+	unknownOperationName = "<Unknown Operation Name>"
+)
+
+var (
+	sharedNormEnv *env.TestEnv
+	apiKeySeq     atomic.Int64
+)
+
+// TestMain runs the package tests and tears down the shared test environment.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	tearDownSharedEnvs(nil)
+	os.Exit(code)
+}
 
 // TestExactAPIKeyEscapedSlashes verifies that requests with escaped slashes
 // (%2f) on an API-key-protected exact POST route (/echo) return HTTP 404 Not
@@ -41,7 +59,8 @@ func TestExactAPIKeyEscapedSlashes(t *testing.T) {
 	s := setupExactAPIKeyNormEnv(t)
 
 	t.Run("authorized_exact", func(t *testing.T) {
-		reqURL := s.ListenerURL("/echo?key=api-key-72")
+		apiKey := nextAPIKey("api-key-72")
+		reqURL := s.ListenerURL("/echo?key=" + apiKey)
 		resp, err := client.DoWithHeaders(reqURL, http.MethodPost, "test message", nil)
 		if err != nil {
 			t.Fatalf("client.DoWithHeaders(%q, POST) failed: %v", reqURL, err)
@@ -56,7 +75,8 @@ func TestExactAPIKeyEscapedSlashes(t *testing.T) {
 		}
 		wantSC := utils.ServiceControlExpectation{
 			OperationName: echoOperation,
-			ConsumerID:    "api_key:api-key-72",
+			ConsumerID:    "api_key:" + apiKey,
+			HTTPMethod:    http.MethodPost,
 			HTTPStatus:    http.StatusOK,
 		}
 		if err := utils.VerifyCheckAndReportRequests(scRequests, wantSC); err != nil {
@@ -65,7 +85,7 @@ func TestExactAPIKeyEscapedSlashes(t *testing.T) {
 	})
 
 	t.Run("escaped_slash_rejected", func(t *testing.T) {
-		const rawPath = "/%2fecho?key=api-key-72"
+		rawPath := "/%2fecho?key=" + nextAPIKey("api-key-72-escaped")
 		_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, rawPath, `{"message":"test body"}`, nil)
 		if err != nil {
 			t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", rawPath, err)
@@ -79,7 +99,10 @@ func TestExactAPIKeyEscapedSlashes(t *testing.T) {
 			t.Fatalf("s.ServiceControlServer.GetRequests(1) failed: %v", err)
 		}
 		wantSC := utils.ServiceControlExpectation{
-			HTTPStatus: http.StatusNotFound,
+			OperationName:         unknownOperationName,
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodPost,
+			HTTPStatus:            http.StatusNotFound,
 		}
 		if err := utils.VerifyReportRequest(scRequests[0], wantSC); err != nil {
 			t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", rawPath, err)
@@ -95,36 +118,38 @@ func TestExactAPIKeyNullBytesAndCRLF(t *testing.T) {
 
 	testCases := []struct {
 		name       string
-		path       string
+		pathPrefix string
 		body       string
 		wantStatus int
 	}{
 		{
 			name:       "null_byte",
-			path:       "/echo%00payload?key=api-key-73",
+			pathPrefix: "/echo%00payload?key=",
 			body:       `{"message":"null byte body"}`,
 			wantStatus: http.StatusBadRequest,
 		},
 		{
-			// On an exact route (/echo) with no wildcard segment,
-			// ESPv2 path_matcher does not percent-decode %0d%0a as
-			// a path variable and treats /echo%0d%0a... as an
-			// unmatched path (404 Not Found), whereas wildcard
-			// routes return 400 Bad Request.
+			// Exact routes such as /echo compile to Envoy
+			// RouteMatch_Path exact matchers (whereas wildcard
+			// routes use RouteMatch_SafeRegex), followed by the
+			// catch-all deny_all route. Because /echo%0d%0a... does
+			// not match RouteMatch_Path("/echo"), Envoy routes it
+			// to deny_all and returns 404 Not Found.
 			name:       "crlf",
-			path:       "/echo%0d%0aInjected-Header:%20bad?key=api-key-73",
+			pathPrefix: "/echo%0d%0aInjected-Header:%20bad?key=",
 			body:       `{"message":"crlf body"}`,
 			wantStatus: http.StatusNotFound,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, tc.path, tc.body, nil)
+			rawPath := tc.pathPrefix + nextAPIKey("api-key-73-"+tc.name)
+			_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, rawPath, tc.body, nil)
 			if err != nil {
-				t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", tc.path, err)
+				t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", rawPath, err)
 			}
 			if gotStatus != tc.wantStatus {
-				t.Errorf("utils.DoRawPathHTTP(POST, %q) status = %d, want %d (body: %q)", tc.path, gotStatus, tc.wantStatus, gotBody)
+				t.Errorf("utils.DoRawPathHTTP(POST, %q) status = %d, want %d (body: %q)", rawPath, gotStatus, tc.wantStatus, gotBody)
 			}
 
 			scRequests, err := s.ServiceControlServer.GetRequests(1)
@@ -132,10 +157,13 @@ func TestExactAPIKeyNullBytesAndCRLF(t *testing.T) {
 				t.Fatalf("s.ServiceControlServer.GetRequests(1) failed: %v", err)
 			}
 			wantSC := utils.ServiceControlExpectation{
-				HTTPStatus: tc.wantStatus,
+				OperationName:         unknownOperationName,
+				ExpectEmptyConsumerID: true,
+				HTTPMethod:            http.MethodPost,
+				HTTPStatus:            tc.wantStatus,
 			}
 			if err := utils.VerifyReportRequest(scRequests[0], wantSC); err != nil {
-				t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", tc.path, err)
+				t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", rawPath, err)
 			}
 		})
 	}
@@ -149,37 +177,39 @@ func TestExactAPIKeyPathTraversal(t *testing.T) {
 
 	testCases := []struct {
 		name       string
-		path       string
-		apiKey     string
+		pathPrefix string
+		keyPrefix  string
 		body       string
 		wantInBody string
 	}{
 		{
 			name:       "raw_traversal",
-			path:       "/other/../echo?key=api-key-74-raw",
-			apiKey:     "api-key-74-raw",
+			pathPrefix: "/other/../echo?key=",
+			keyPrefix:  "api-key-74-raw",
 			body:       `{"message":"traversal message"}`,
 			wantInBody: "traversal message",
 		},
 		{
 			name:       "percent_encoded_traversal",
-			path:       "/foo/bar/%2E%2E/%2E%2E/echo?key=api-key-74-percent",
-			apiKey:     "api-key-74-percent",
+			pathPrefix: "/foo/bar/%2E%2E/%2E%2E/echo?key=",
+			keyPrefix:  "api-key-74-percent",
 			body:       `{"message":"percent traversal message"}`,
 			wantInBody: "percent traversal message",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, tc.path, tc.body, nil)
+			apiKey := nextAPIKey(tc.keyPrefix)
+			rawPath := tc.pathPrefix + apiKey
+			_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, rawPath, tc.body, nil)
 			if err != nil {
-				t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", tc.path, err)
+				t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", rawPath, err)
 			}
 			if gotStatus != http.StatusOK {
-				t.Fatalf("utils.DoRawPathHTTP(POST, %q) status = %d, want %d (body: %q)", tc.path, gotStatus, http.StatusOK, gotBody)
+				t.Fatalf("utils.DoRawPathHTTP(POST, %q) status = %d, want %d (body: %q)", rawPath, gotStatus, http.StatusOK, gotBody)
 			}
 			if !strings.Contains(gotBody, tc.wantInBody) {
-				t.Errorf("utils.DoRawPathHTTP(POST, %q) body = %q, want substring %q", tc.path, gotBody, tc.wantInBody)
+				t.Errorf("utils.DoRawPathHTTP(POST, %q) body = %q, want substring %q", rawPath, gotBody, tc.wantInBody)
 			}
 
 			scRequests, err := s.ServiceControlServer.GetRequests(2)
@@ -188,11 +218,12 @@ func TestExactAPIKeyPathTraversal(t *testing.T) {
 			}
 			wantSC := utils.ServiceControlExpectation{
 				OperationName: echoOperation,
-				ConsumerID:    "api_key:" + tc.apiKey,
+				ConsumerID:    "api_key:" + apiKey,
+				HTTPMethod:    http.MethodPost,
 				HTTPStatus:    http.StatusOK,
 			}
 			if err := utils.VerifyCheckAndReportRequests(scRequests, wantSC); err != nil {
-				t.Errorf("utils.VerifyCheckAndReportRequests(POST %q) failed: %v", tc.path, err)
+				t.Errorf("utils.VerifyCheckAndReportRequests(POST %q) failed: %v", rawPath, err)
 			}
 		})
 	}
@@ -205,7 +236,8 @@ func TestExactAPIKeyMatrixParams(t *testing.T) {
 	s := setupExactAPIKeyNormEnv(t)
 
 	t.Run("canonical", func(t *testing.T) {
-		reqURL := s.ListenerURL("/echo?key=api-key-75")
+		apiKey := nextAPIKey("api-key-75")
+		reqURL := s.ListenerURL("/echo?key=" + apiKey)
 		resp, err := client.DoWithHeaders(reqURL, http.MethodPost, "matrix canonical message", nil)
 		if err != nil {
 			t.Fatalf("client.DoWithHeaders(%q, POST) failed: %v", reqURL, err)
@@ -220,7 +252,8 @@ func TestExactAPIKeyMatrixParams(t *testing.T) {
 		}
 		wantSC := utils.ServiceControlExpectation{
 			OperationName: echoOperation,
-			ConsumerID:    "api_key:api-key-75",
+			ConsumerID:    "api_key:" + apiKey,
+			HTTPMethod:    http.MethodPost,
 			HTTPStatus:    http.StatusOK,
 		}
 		if err := utils.VerifyCheckAndReportRequests(scRequests, wantSC); err != nil {
@@ -229,7 +262,7 @@ func TestExactAPIKeyMatrixParams(t *testing.T) {
 	})
 
 	t.Run("matrix_param", func(t *testing.T) {
-		const rawPath = "/echo;param=val?key=api-key-75"
+		rawPath := "/echo;param=val?key=" + nextAPIKey("api-key-75-matrix")
 		_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, rawPath, `{"message":"matrix body"}`, nil)
 		if err != nil {
 			t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", rawPath, err)
@@ -243,7 +276,10 @@ func TestExactAPIKeyMatrixParams(t *testing.T) {
 			t.Fatalf("s.ServiceControlServer.GetRequests(1) failed: %v", err)
 		}
 		wantSC := utils.ServiceControlExpectation{
-			HTTPStatus: http.StatusNotFound,
+			OperationName:         unknownOperationName,
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodPost,
+			HTTPStatus:            http.StatusNotFound,
 		}
 		if err := utils.VerifyReportRequest(scRequests[0], wantSC); err != nil {
 			t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", rawPath, err)
@@ -258,33 +294,34 @@ func TestExactAPIKeyDoubleAndTrailingSlashes(t *testing.T) {
 	s := setupExactAPIKeyNormEnv(t)
 
 	testCases := []struct {
-		name   string
-		path   string
-		apiKey string
-		body   string
+		name       string
+		pathPrefix string
+		keyPrefix  string
+		body       string
 	}{
 		{
-			name:   "double_slash",
-			path:   "//echo?key=api-key-76-double",
-			apiKey: "api-key-76-double",
-			body:   "double slash message",
+			name:       "double_slash",
+			pathPrefix: "//echo?key=",
+			keyPrefix:  "api-key-76-double",
+			body:       "double slash message",
 		},
 		{
-			name:   "triple_slash",
-			path:   "///echo?key=api-key-76-triple",
-			apiKey: "api-key-76-triple",
-			body:   "triple slash message",
+			name:       "triple_slash",
+			pathPrefix: "///echo?key=",
+			keyPrefix:  "api-key-76-triple",
+			body:       "triple slash message",
 		},
 		{
-			name:   "trailing_slash",
-			path:   "/echo/?key=api-key-76-trailing",
-			apiKey: "api-key-76-trailing",
-			body:   "trailing slash message",
+			name:       "trailing_slash",
+			pathPrefix: "/echo/?key=",
+			keyPrefix:  "api-key-76-trailing",
+			body:       "trailing slash message",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			reqURL := s.ListenerURL(tc.path)
+			apiKey := nextAPIKey(tc.keyPrefix)
+			reqURL := s.ListenerURL(tc.pathPrefix + apiKey)
 			resp, err := client.DoWithHeaders(reqURL, http.MethodPost, tc.body, nil)
 			if err != nil {
 				t.Fatalf("client.DoWithHeaders(%q, POST) failed: %v", reqURL, err)
@@ -299,7 +336,8 @@ func TestExactAPIKeyDoubleAndTrailingSlashes(t *testing.T) {
 			}
 			wantSC := utils.ServiceControlExpectation{
 				OperationName: echoOperation,
-				ConsumerID:    "api_key:" + tc.apiKey,
+				ConsumerID:    "api_key:" + apiKey,
+				HTTPMethod:    http.MethodPost,
 				HTTPStatus:    http.StatusOK,
 			}
 			if err := utils.VerifyCheckAndReportRequests(scRequests, wantSC); err != nil {
@@ -316,28 +354,33 @@ func TestExactAPIKeyMalformedEncoding(t *testing.T) {
 	s := setupExactAPIKeyNormEnv(t)
 
 	testCases := []struct {
-		name   string
-		rawReq string
+		name       string
+		pathPrefix string
 	}{
 		{
-			name:   "invalid_hex",
-			rawReq: "POST /echo%ZZ?key=api-key-77 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+			name:       "invalid_hex",
+			pathPrefix: "/echo%ZZ?key=",
 		},
 		{
-			name:   "incomplete_percent",
-			rawReq: "POST /echo%2?key=api-key-77 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+			name:       "incomplete_percent",
+			pathPrefix: "/echo%2?key=",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			statusLine, err := utils.SendRawTCPStatusLine(t.Context(), s.ListenerAddr(), tc.rawReq, 5*time.Second)
+			rawPath := tc.pathPrefix + nextAPIKey("api-key-77-"+tc.name)
+			rawReq := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", rawPath)
+			statusLine, err := utils.SendRawTCPStatusLine(t.Context(), s.ListenerAddr(), rawReq, 5*time.Second)
 			if err != nil {
 				t.Fatalf("utils.SendRawTCPStatusLine(%q) failed: %v", tc.name, err)
 			}
-			// On an exact route (/echo) with no wildcard segment,
-			// ESPv2 path_matcher treats /echo%ZZ and /echo%2 as
-			// unmatched paths and returns 404 Not Found with a
-			// Service Control ReportRequest status of 404.
+			// Exact routes such as /echo compile to Envoy
+			// RouteMatch_Path exact matchers (whereas wildcard
+			// routes use RouteMatch_SafeRegex), so /echo%ZZ and
+			// /echo%2 do not match /echo and fall through to the
+			// catch-all deny_all route (404 Not Found), emitting a
+			// Service Control ReportRequest for
+			// <Unknown Operation Name>.
 			if !strings.HasPrefix(statusLine, "HTTP/1.1 404") {
 				t.Errorf("utils.SendRawTCPStatusLine(%q) = %q, want prefix %q", tc.name, statusLine, "HTTP/1.1 404")
 			}
@@ -347,7 +390,10 @@ func TestExactAPIKeyMalformedEncoding(t *testing.T) {
 				t.Fatalf("s.ServiceControlServer.GetRequests(1) failed: %v", err)
 			}
 			wantSC := utils.ServiceControlExpectation{
-				HTTPStatus: http.StatusNotFound,
+				OperationName:         unknownOperationName,
+				ExpectEmptyConsumerID: true,
+				HTTPMethod:            http.MethodPost,
+				HTTPStatus:            http.StatusNotFound,
 			}
 			if err := utils.VerifyReportRequest(scRequests[0], wantSC); err != nil {
 				t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", tc.name, err)
@@ -356,17 +402,35 @@ func TestExactAPIKeyMalformedEncoding(t *testing.T) {
 	}
 }
 
+func nextAPIKey(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, apiKeySeq.Add(1))
+}
+
+func tearDownSharedEnvs(t *testing.T) {
+	if t != nil {
+		t.Helper()
+	}
+	envs := []*env.TestEnv{sharedNormEnv}
+	sharedNormEnv = nil
+	env.TearDownAll(t, envs...)
+}
+
 func setupExactAPIKeyNormEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
+	if sharedNormEnv != nil {
+		return sharedNormEnv
+	}
+
 	s := env.NewTestEnv(platform.TestAPIGWServiceControlNorm, platform.EchoSidecar)
-	t.Cleanup(func() { s.TearDown(t) })
 	s.OverrideUsage(&confpb.Usage{
 		Rules: []*confpb.UsageRule{
 			{Selector: echoOperation},
 		},
 	})
 	if err := s.Setup(utils.CommonArgs()); err != nil {
+		env.TearDownAll(t, s)
 		t.Fatalf("s.Setup() failed: %v", err)
 	}
-	return s
+	sharedNormEnv = s
+	return sharedNormEnv
 }

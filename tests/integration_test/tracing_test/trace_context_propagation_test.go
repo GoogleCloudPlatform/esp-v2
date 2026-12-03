@@ -85,7 +85,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=traceparent,x-cloud-trace-context",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 220, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixDefault, confArgs, []propagationTestCase{
 			{
 				desc: "Case 1: TP Only propagates trace ID and generates child span ID and Cloud Trace header",
 				requestHeaders: map[string]string{
@@ -179,7 +179,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=traceparent,x-cloud-trace-context",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 222, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixCloudTraceFirst, confArgs, []propagationTestCase{
 			{
 				desc: "Case 5: XCTC listed first in incoming context takes precedence over TP",
 				requestHeaders: map[string]string{
@@ -206,7 +206,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=traceparent,grpc-trace-bin",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 224, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixGrpcTraceBinFirst, confArgs, []propagationTestCase{
 			{
 				desc: "Case 6: grpc-trace-bin listed first in incoming context takes precedence over TP",
 				requestHeaders: map[string]string{
@@ -234,7 +234,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=x-cloud-trace-context",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 226, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixCloudVsGtbCloudFirst, confArgs, []propagationTestCase{
 			{
 				desc: "Case 7: XCTC listed first takes precedence over GTB; unconfigured GTB is preserved",
 				requestHeaders: map[string]string{
@@ -261,7 +261,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=grpc-trace-bin",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 228, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixGtbVsCloudGtbFirst, confArgs, []propagationTestCase{
 			{
 				desc: "Case 8: GTB listed first takes precedence over XCTC; unconfigured XCTC is preserved",
 				requestHeaders: map[string]string{
@@ -293,7 +293,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=traceparent",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 230, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixW3COnly, confArgs, []propagationTestCase{
 			{
 				desc: "Case 9: TP Only with W3C-only configuration propagates trace ID",
 				requestHeaders: map[string]string{
@@ -351,7 +351,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=x-cloud-trace-context",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 232, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixCloudTraceOnly, confArgs, []propagationTestCase{
 			{
 				desc: "Case 12: TP Only with XCTC-only configuration generates new XCTC root and restores original TP via stash",
 				requestHeaders: map[string]string{
@@ -413,7 +413,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 234, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixFullyDisabled, confArgs, []propagationTestCase{
 			{
 				desc: "Case 15: TP Only with tracing fully disabled restores original TP untouched",
 				requestHeaders: map[string]string{
@@ -464,7 +464,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 236, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixOutgoingDisabled, confArgs, []propagationTestCase{
 			{
 				desc: "Case 18: TP Only with outgoing tracing disabled strips child span and restores original TP",
 				requestHeaders: map[string]string{
@@ -505,7 +505,7 @@ func TestTraceContextPropagationMatrix(t *testing.T) {
 			"--tracing_outgoing_context=traceparent,x-cloud-trace-context,grpc-trace-bin",
 		}, utils.CommonArgs()...)
 
-		runPropagationConfigGroup(t, 238, confArgs, []propagationTestCase{
+		runPropagationConfigGroup(t, platform.TestTraceContextPropagationMatrixAllFormats, confArgs, []propagationTestCase{
 			{
 				desc: "Case 20: All three formats simultaneously translated, sharing same trace ID and child span ID",
 				requestHeaders: map[string]string{

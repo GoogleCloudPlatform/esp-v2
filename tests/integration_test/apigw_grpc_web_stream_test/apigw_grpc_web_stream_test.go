@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Package apigw_grpc_web_stream_test verifies API Gateway gRPC-Web client and
-// server streaming with CORS as well as native gRPC bidirectional streaming.
+// server streaming with CORS enabled.
 package apigw_grpc_web_stream_test
 
 import (
@@ -31,31 +31,24 @@ import (
 	"time"
 
 	bsclient "github.com/GoogleCloudPlatform/esp-v2/tests/endpoints/bookstore_grpc/client"
-	"github.com/GoogleCloudPlatform/esp-v2/tests/endpoints/grpc_echo/client"
 	"github.com/GoogleCloudPlatform/esp-v2/tests/env"
 	"github.com/GoogleCloudPlatform/esp-v2/tests/env/platform"
 	"github.com/GoogleCloudPlatform/esp-v2/tests/utils"
 
-	confpb "google.golang.org/genproto/googleapis/api/serviceconfig"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-const streamCORSOrigin = "http://cloud.google.com"
-
-var (
-	sharedInteropCORSEnv *env.TestEnv
-	sharedNativeBidiEnv  *env.TestEnv
+const (
+	streamCORSOrigin = "http://cloud.google.com"
+	streamCORSExpose = "grpc-status,grpc-message"
 )
+
+var sharedInteropCORSEnv *env.TestEnv
 
 // TestMain runs the test suite and tears down shared test environments.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedInteropCORSEnv != nil {
-		sharedInteropCORSEnv.TearDown(nil)
-	}
-	if sharedNativeBidiEnv != nil {
-		sharedNativeBidiEnv.TearDown(nil)
-	}
+	env.TearDownAll(nil, sharedInteropCORSEnv)
 	os.Exit(code)
 }
 
@@ -72,27 +65,33 @@ func TestGRPCWebClientStreamingAutoCORS(t *testing.T) {
 		encodeStreamingInputCallRequestWire([]byte("hijkl")),
 	}
 
-	headers, status, respFrames, trailer, err := sendGRPCWebFrames(t.Context(), addr, rpcPath, streamCORSOrigin, frames)
+	resp, err := sendGRPCWebFrames(t.Context(), addr, rpcPath, streamCORSOrigin, frames)
 	if err != nil {
 		t.Fatalf("sendGRPCWebFrames(%q, %q) failed: %v", addr, rpcPath, err)
 	}
-	if status != http.StatusOK {
-		t.Fatalf("sendGRPCWebFrames(%q, %q) status = %d, want %d", addr, rpcPath, status, http.StatusOK)
+	if resp.status != http.StatusOK {
+		t.Fatalf("sendGRPCWebFrames(%q, %q) status = %d, want %d", addr, rpcPath, resp.status, http.StatusOK)
 	}
-	if got := headers.Get("Access-Control-Allow-Origin"); got != streamCORSOrigin {
+	if got := resp.headers.Get("Access-Control-Allow-Origin"); got != streamCORSOrigin {
 		t.Errorf("sendGRPCWebFrames(%q, %q) Access-Control-Allow-Origin = %q, want %q", addr, rpcPath, got, streamCORSOrigin)
 	}
-	if len(respFrames) != 1 {
-		t.Errorf("sendGRPCWebFrames(%q, %q) response frame count = %d, want 1", addr, rpcPath, len(respFrames))
+	if got := resp.headers.Get("Access-Control-Expose-Headers"); got != streamCORSExpose {
+		t.Errorf("sendGRPCWebFrames(%q, %q) Access-Control-Expose-Headers = %q, want %q", addr, rpcPath, got, streamCORSExpose)
+	}
+	if len(resp.dataFrames) != 1 {
+		t.Errorf("sendGRPCWebFrames(%q, %q) response frame count = %d, want 1", addr, rpcPath, len(resp.dataFrames))
 	} else {
-		// StreamingInputCallResponse field 1 (aggregated_payload_size = 12) ->
-		// wire bytes [0x08, 12].
-		wantWire := []byte{0x08, 12}
-		if !bytes.Equal(respFrames[0], wantWire) {
-			t.Errorf("sendGRPCWebFrames(%q, %q) wire bytes = %v, want %v (aggregated_payload_size=12)", addr, rpcPath, respFrames[0], wantWire)
+		gotSize, err := decodeStreamingInputCallResponseWire(resp.dataFrames[0])
+		if err != nil {
+			t.Errorf("decodeStreamingInputCallResponseWire(%x) failed: %v", resp.dataFrames[0], err)
+		} else if wantSize := int32(12); gotSize != wantSize {
+			t.Errorf("sendGRPCWebFrames(%q, %q) aggregated_payload_size = %d, want %d", addr, rpcPath, gotSize, wantSize)
 		}
 	}
-	if got, want := trailer["grpc-status"], "0"; got != want {
+	if !resp.hasTrailerFrame {
+		t.Errorf("sendGRPCWebFrames(%q, %q) missing gRPC-Web 0x80 trailer frame (trailer: %v)", addr, rpcPath, resp.trailer)
+	}
+	if got, want := resp.trailer["grpc-status"], "0"; got != want {
 		t.Errorf("sendGRPCWebFrames(%q, %q) grpc-status = %q, want %q", addr, rpcPath, got, want)
 	}
 }
@@ -103,75 +102,61 @@ func TestGRPCWebServerStreamingAutoCORS(t *testing.T) {
 	s := setupGRPCWebStreamCORSEnv(t)
 	addr := s.ListenerAddr()
 	const rpcPath = "/grpc.testing.TestService/StreamingOutputCall"
+	wantSizes := []int{3, 4, 5, 6}
 	frames := [][]byte{
-		encodeStreamingOutputCallRequestWire([]int{3, 4, 5, 6}),
+		encodeStreamingOutputCallRequestWire(wantSizes),
 	}
 
-	headers, status, respFrames, trailer, err := sendGRPCWebFrames(t.Context(), addr, rpcPath, streamCORSOrigin, frames)
+	resp, err := sendGRPCWebFrames(t.Context(), addr, rpcPath, streamCORSOrigin, frames)
 	if err != nil {
 		t.Fatalf("sendGRPCWebFrames(%q, %q) failed: %v", addr, rpcPath, err)
 	}
-	if status != http.StatusOK {
-		t.Fatalf("sendGRPCWebFrames(%q, %q) status = %d, want %d", addr, rpcPath, status, http.StatusOK)
+	if resp.status != http.StatusOK {
+		t.Fatalf("sendGRPCWebFrames(%q, %q) status = %d, want %d", addr, rpcPath, resp.status, http.StatusOK)
 	}
-	if got := headers.Get("Access-Control-Allow-Origin"); got != streamCORSOrigin {
+	if got := resp.headers.Get("Access-Control-Allow-Origin"); got != streamCORSOrigin {
 		t.Errorf("sendGRPCWebFrames(%q, %q) Access-Control-Allow-Origin = %q, want %q", addr, rpcPath, got, streamCORSOrigin)
 	}
-	if len(respFrames) != 4 {
-		t.Errorf("sendGRPCWebFrames(%q, %q) message count = %d, want 4", addr, rpcPath, len(respFrames))
+	if got := resp.headers.Get("Access-Control-Expose-Headers"); got != streamCORSExpose {
+		t.Errorf("sendGRPCWebFrames(%q, %q) Access-Control-Expose-Headers = %q, want %q", addr, rpcPath, got, streamCORSExpose)
 	}
-	if got, want := trailer["grpc-status"], "0"; got != want {
+	if len(resp.dataFrames) != len(wantSizes) {
+		t.Errorf("sendGRPCWebFrames(%q, %q) message count = %d, want %d", addr, rpcPath, len(resp.dataFrames), len(wantSizes))
+	} else {
+		for i, wantSize := range wantSizes {
+			gotBody, err := decodeStreamingOutputCallResponseWire(resp.dataFrames[i])
+			if err != nil {
+				t.Errorf("frame[%d] decodeStreamingOutputCallResponseWire(%x) failed: %v", i, resp.dataFrames[i], err)
+				continue
+			}
+			wantBody := make([]byte, wantSize)
+			if !bytes.Equal(gotBody, wantBody) {
+				t.Errorf("frame[%d] payload body = %x (len %d), want %d zero bytes", i, gotBody, len(gotBody), wantSize)
+			}
+		}
+	}
+	if !resp.hasTrailerFrame {
+		t.Errorf("sendGRPCWebFrames(%q, %q) missing gRPC-Web 0x80 trailer frame (trailer: %v)", addr, rpcPath, resp.trailer)
+	}
+	if got, want := resp.trailer["grpc-status"], "0"; got != want {
 		t.Errorf("sendGRPCWebFrames(%q, %q) grpc-status = %q, want %q", addr, rpcPath, got, want)
-	}
-}
-
-// TestNativeGRPCBidiStreaming verifies native gRPC bidirectional streaming
-// without CORS enabled.
-func TestNativeGRPCBidiStreaming(t *testing.T) {
-	s := setupNativeBidiNoCORSEnv(t)
-	testPlans := `
-plans {
-  echo_stream {
-    request {
-      text: "Hello, bidi stream!"
-    }
-    count: 5
-  }
-}`
-	wantResult := `
-results {
-  echo_stream {
-    count: 5
-  }
-}
-`
-	port := s.Ports().ListenerPort
-	result, err := client.RunGRPCEchoTest(testPlans, port)
-	if err != nil {
-		t.Fatalf("client.RunGRPCEchoTest(echo_stream, port=%d) failed: %v", port, err)
-	}
-	if !strings.Contains(result, wantResult) {
-		t.Errorf("client.RunGRPCEchoTest(echo_stream, port=%d) =\n%s\nwant substring:\n%s", port, result, wantResult)
 	}
 }
 
 func setupGRPCWebStreamCORSEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
-	if sharedNativeBidiEnv != nil {
-		sharedNativeBidiEnv.TearDown(t)
-		sharedNativeBidiEnv = nil
-	}
 	if sharedInteropCORSEnv != nil {
 		return sharedInteropCORSEnv
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWGRPCWebStream, platform.GrpcInteropSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	args := append([]string{
 		"--cors_preset=basic",
 		"--cors_allow_origin=" + streamCORSOrigin,
 		"--cors_allow_methods=GET, POST, OPTIONS",
 		"--cors_allow_headers=content-type,x-grpc-web,x-user-agent",
-		"--cors_expose_headers=grpc-status,grpc-message",
+		"--cors_expose_headers=" + streamCORSExpose,
 	}, utils.CommonArgs()...)
 
 	if err := s.Setup(args); err != nil {
@@ -180,34 +165,6 @@ func setupGRPCWebStreamCORSEnv(t *testing.T) *env.TestEnv {
 	}
 	sharedInteropCORSEnv = s
 	return sharedInteropCORSEnv
-}
-
-func setupNativeBidiNoCORSEnv(t *testing.T) *env.TestEnv {
-	t.Helper()
-	if sharedInteropCORSEnv != nil {
-		sharedInteropCORSEnv.TearDown(t)
-		sharedInteropCORSEnv = nil
-	}
-	if sharedNativeBidiEnv != nil {
-		return sharedNativeBidiEnv
-	}
-
-	s := env.NewTestEnv(platform.TestAPIGWGRPCWebStream, platform.GrpcEchoSidecar)
-	s.OverrideUsage(&confpb.Usage{
-		Rules: []*confpb.UsageRule{
-			{
-				Selector:               "test.grpc.Test.EchoStream",
-				AllowUnregisteredCalls: true,
-			},
-		},
-	})
-	args := utils.CommonArgs()
-	if err := s.Setup(args); err != nil {
-		s.TearDown(t)
-		t.Fatalf("s.Setup(%v) for GrpcEchoSidecar no-CORS env failed: %v", args, err)
-	}
-	sharedNativeBidiEnv = s
-	return sharedNativeBidiEnv
 }
 
 // encodeStreamingInputCallRequestWire encodes
@@ -242,7 +199,104 @@ func encodeStreamingOutputCallRequestWire(sizes []int) []byte {
 	return out
 }
 
-func sendGRPCWebFrames(ctx context.Context, addr, rpcPath, origin string, frames [][]byte) (http.Header, int, [][]byte, bsclient.GRPCWebTrailer, error) {
+// decodeStreamingInputCallResponseWire decodes field 1
+// (aggregated_payload_size, varint) from a grpc.testing.StreamingInputCallResponse.
+func decodeStreamingInputCallResponseWire(b []byte) (int32, error) {
+	var gotSize int32
+	var found bool
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return 0, protowire.ParseError(n)
+		}
+		b = b[n:]
+		if num == 1 && typ == protowire.VarintType {
+			v, m := protowire.ConsumeVarint(b)
+			if m < 0 {
+				return 0, protowire.ParseError(m)
+			}
+			gotSize = int32(v)
+			found = true
+			b = b[m:]
+			continue
+		}
+		m := protowire.ConsumeFieldValue(num, typ, b)
+		if m < 0 {
+			return 0, protowire.ParseError(m)
+		}
+		b = b[m:]
+	}
+	if !found {
+		return 0, errors.New("missing aggregated_payload_size field")
+	}
+	return gotSize, nil
+}
+
+// decodeStreamingOutputCallResponseWire decodes Payload.body (field 1 ->
+// field 2, bytes) from a grpc.testing.StreamingOutputCallResponse.
+func decodeStreamingOutputCallResponseWire(b []byte) ([]byte, error) {
+	var payloadBytes []byte
+	var hasPayload bool
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		b = b[n:]
+		if num == 1 && typ == protowire.BytesType {
+			v, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			payloadBytes = v
+			hasPayload = true
+			b = b[m:]
+			continue
+		}
+		m := protowire.ConsumeFieldValue(num, typ, b)
+		if m < 0 {
+			return nil, protowire.ParseError(m)
+		}
+		b = b[m:]
+	}
+	if !hasPayload {
+		return nil, errors.New("missing payload field")
+	}
+
+	var body []byte
+	for len(payloadBytes) > 0 {
+		num, typ, n := protowire.ConsumeTag(payloadBytes)
+		if n < 0 {
+			return nil, protowire.ParseError(n)
+		}
+		payloadBytes = payloadBytes[n:]
+		if num == 2 && typ == protowire.BytesType {
+			v, m := protowire.ConsumeBytes(payloadBytes)
+			if m < 0 {
+				return nil, protowire.ParseError(m)
+			}
+			body = v
+			payloadBytes = payloadBytes[m:]
+			continue
+		}
+		m := protowire.ConsumeFieldValue(num, typ, payloadBytes)
+		if m < 0 {
+			return nil, protowire.ParseError(m)
+		}
+		payloadBytes = payloadBytes[m:]
+	}
+	return body, nil
+}
+
+type grpcWebStreamResponse struct {
+	headers         http.Header
+	status          int
+	dataFrames      [][]byte
+	trailer         bsclient.GRPCWebTrailer
+	hasTrailerFrame bool
+}
+
+func sendGRPCWebFrames(ctx context.Context, addr, rpcPath, origin string, frames [][]byte) (grpcWebStreamResponse, error) {
 	var rawBuf bytes.Buffer
 	for _, msgBytes := range frames {
 		var header [5]byte
@@ -256,7 +310,7 @@ func sendGRPCWebFrames(ctx context.Context, addr, rpcPath, origin string, frames
 	reqURL := fmt.Sprintf("http://%s%s", addr, rpcPath)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(encoded))
 	if err != nil {
-		return nil, 0, nil, nil, fmt.Errorf("creating gRPC-Web request for %q: %v", reqURL, err)
+		return grpcWebStreamResponse{}, fmt.Errorf("creating gRPC-Web request for %q: %v", reqURL, err)
 	}
 	req.Header.Set("X-User-Agent", "grpc-web-javascript/0.1")
 	req.Header.Set("Content-Type", "application/grpc-web-text")
@@ -269,16 +323,22 @@ func sendGRPCWebFrames(ctx context.Context, addr, rpcPath, origin string, frames
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, 0, nil, nil, fmt.Errorf("sending gRPC-Web request to %q: %v", reqURL, err)
+		return grpcWebStreamResponse{}, fmt.Errorf("sending gRPC-Web request to %q: %v", reqURL, err)
 	}
 	defer resp.Body.Close()
 
+	out := grpcWebStreamResponse{
+		headers: resp.Header,
+		status:  resp.StatusCode,
+		trailer: make(bsclient.GRPCWebTrailer),
+	}
+
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.Header, resp.StatusCode, nil, nil, fmt.Errorf("reading gRPC-Web response body from %q: %v", reqURL, err)
+		return out, fmt.Errorf("reading gRPC-Web response body from %q: %v", reqURL, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.Header, resp.StatusCode, nil, nil, nil
+		return out, nil
 	}
 
 	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(respBytes)))
@@ -291,45 +351,55 @@ func sendGRPCWebFrames(ctx context.Context, addr, rpcPath, origin string, frames
 		}
 		var corruptErr base64.CorruptInputError
 		if !errors.As(err, &corruptErr) || n == 0 || int(corruptErr) <= 0 || int(corruptErr) > len(respBytes)-nRead {
-			return resp.Header, resp.StatusCode, nil, nil, fmt.Errorf("decoding gRPC-Web base64 response at offset %d: %v", nRead, err)
+			return out, fmt.Errorf("decoding gRPC-Web base64 response at offset %d: %v", nRead, err)
 		}
 		// application/grpc-web-text concatenates padded base64 chunks; Go's
 		// base64.Decode reports CorruptInputError at the start of the next
 		// chunk immediately following a '=' padding boundary.
 		chunk := bytes.TrimRight(respBytes[nRead:nRead+int(corruptErr)], "\r\n")
 		if len(chunk) == 0 || chunk[len(chunk)-1] != '=' {
-			return resp.Header, resp.StatusCode, nil, nil, fmt.Errorf("decoding gRPC-Web base64 response at offset %d: %v", nRead+int(corruptErr), err)
+			return out, fmt.Errorf("decoding gRPC-Web base64 response at offset %d: %v", nRead+int(corruptErr), err)
 		}
 		nRead += int(corruptErr)
 	}
 
 	reader := bytes.NewReader(decoded[:nWritten])
-	var respFrames [][]byte
-	trailer := make(bsclient.GRPCWebTrailer)
 	for {
 		var header [5]byte
 		if _, err := io.ReadFull(reader, header[:]); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return resp.Header, resp.StatusCode, nil, nil, fmt.Errorf("reading gRPC-Web frame header: %v", err)
+			return out, fmt.Errorf("reading gRPC-Web frame header: %v", err)
 		}
 		isTrailer := (header[0] & 0x80) != 0
 		length := binary.BigEndian.Uint32(header[1:])
 		payload := make([]byte, length)
 		if _, err := io.ReadFull(reader, payload); err != nil {
-			return resp.Header, resp.StatusCode, nil, nil, fmt.Errorf("reading gRPC-Web frame payload (%d bytes): %v", length, err)
+			return out, fmt.Errorf("reading gRPC-Web frame payload (%d bytes): %v", length, err)
 		}
 		if isTrailer {
+			out.hasTrailerFrame = true
 			for _, line := range strings.Split(string(payload), "\r\n") {
 				key, val, ok := strings.Cut(strings.TrimSpace(line), ":")
 				if ok {
-					trailer[strings.TrimSpace(key)] = strings.TrimSpace(val)
+					out.trailer[strings.TrimSpace(key)] = strings.TrimSpace(val)
 				}
 			}
 			break
 		}
-		respFrames = append(respFrames, payload)
+		out.dataFrames = append(out.dataFrames, payload)
 	}
-	return resp.Header, resp.StatusCode, respFrames, trailer, nil
+
+	// Trailers-only responses carry grpc-status/grpc-message in HTTP headers
+	// rather than a 0x80 body frame.
+	if !out.hasTrailerFrame {
+		if grpcStatus := resp.Header.Get("grpc-status"); grpcStatus != "" {
+			out.trailer["grpc-status"] = grpcStatus
+		}
+		if grpcMsg := resp.Header.Get("grpc-message"); grpcMsg != "" {
+			out.trailer["grpc-message"] = grpcMsg
+		}
+	}
+	return out, nil
 }

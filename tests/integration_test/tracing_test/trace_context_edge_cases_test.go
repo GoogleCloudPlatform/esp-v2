@@ -39,7 +39,7 @@ func TestTraceContextEdgeCases(t *testing.T) {
 		spoofedStash := "00-spoofed0000000000000000000000000-1111111111111111-01"
 
 		// 1A: Active tracing enabled - client attempts to inject fake stash header
-		s1 := env.NewTestEnv(240, platform.EchoRemote)
+		s1 := env.NewTestEnv(platform.TestTraceContextEdgeAntiSpoofingActive, platform.EchoRemote)
 		s1.SetupFakeTraceServer(1)
 		defer func() {
 			drainSpans(s1)
@@ -70,7 +70,7 @@ func TestTraceContextEdgeCases(t *testing.T) {
 		}
 
 		// 1B: Outgoing tracing disabled - client sends ONLY spoofed stash without traceparent
-		s2 := env.NewTestEnv(241, platform.EchoRemote)
+		s2 := env.NewTestEnv(platform.TestTraceContextEdgeAntiSpoofingDisabled, platform.EchoRemote)
 		s2.SetupFakeTraceServer(1)
 		defer func() {
 			drainSpans(s2)
@@ -104,7 +104,7 @@ func TestTraceContextEdgeCases(t *testing.T) {
 	// Edge 2: Anti-Leak Stash Cleanup
 	// -------------------------------------------------------------------------
 	t.Run("Edge2_AntiLeakStashCleanup", func(t *testing.T) {
-		s := env.NewTestEnv(242, platform.EchoRemote)
+		s := env.NewTestEnv(platform.TestTraceContextEdgeAntiLeakCleanup, platform.EchoRemote)
 		s.SetupFakeTraceServer(1)
 		defer func() {
 			drainSpans(s)
@@ -134,7 +134,7 @@ func TestTraceContextEdgeCases(t *testing.T) {
 	// Edge 3: Malformed Header Fallbacks
 	// -------------------------------------------------------------------------
 	t.Run("Edge3a_MalformedCloudTraceFallback", func(t *testing.T) {
-		s := env.NewTestEnv(244, platform.EchoRemote)
+		s := env.NewTestEnv(platform.TestTraceContextEdgeMalformedCloudTrace, platform.EchoRemote)
 		s.SetupFakeTraceServer(1)
 		defer func() {
 			drainSpans(s)
@@ -167,7 +167,7 @@ func TestTraceContextEdgeCases(t *testing.T) {
 	})
 
 	t.Run("Edge3b_MalformedGrpcTraceBinFallback", func(t *testing.T) {
-		s := env.NewTestEnv(246, platform.EchoRemote)
+		s := env.NewTestEnv(platform.TestTraceContextEdgeMalformedGrpcTraceBin, platform.EchoRemote)
 		s.SetupFakeTraceServer(1)
 		defer func() {
 			drainSpans(s)
@@ -204,7 +204,7 @@ func TestTraceContextEdgeCases(t *testing.T) {
 	// Edge 4: Sampling Flag Preservation (Sampled vs Unsampled)
 	// -------------------------------------------------------------------------
 	t.Run("Edge4_SamplingFlagPreservation", func(t *testing.T) {
-		s := env.NewTestEnv(248, platform.EchoRemote)
+		s := env.NewTestEnv(platform.TestTraceContextEdgeSamplingPreservation, platform.EchoRemote)
 		s.SetupFakeTraceServer(1)
 		defer func() {
 			drainSpans(s)

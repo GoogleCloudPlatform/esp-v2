@@ -79,7 +79,8 @@ func TestExactAutoCORSTokenInjection(t *testing.T) {
 }
 
 // TestExactCORSCollisionTokenInjection verifies backend token injection when an
-// explicit OPTIONS route suppresses the auto-generated CORS route.
+// explicit OPTIONS route takes precedence over the auto-generated CORS route
+// via route ordering.
 func TestExactCORSCollisionTokenInjection(t *testing.T) {
 	s := setupBackendAuthCORSEnv(t)
 	reqURL := s.ListenerURL("/bearertoken/cors/collision")
@@ -94,7 +95,8 @@ func TestExactCORSCollisionTokenInjection(t *testing.T) {
 		}
 	}
 
-	// Explicit OPTIONS suppresses auto-generated CORS route and uses
+	// Explicit OPTIONS takes precedence over the auto-generated CORS route via
+	// route ordering (backend routes precede proxy CORS routes) and uses the
 	// CollisionOptions token.
 	respHeader, status, body, err := utils.DoCORSPreflight(t.Context(), reqURL, preflightOrigin, http.MethodGet, "X-PINGOTHER")
 	if err != nil {
@@ -190,14 +192,10 @@ func tearDownCORSSharedEnvs(t *testing.T) {
 	if t != nil {
 		t.Helper()
 	}
-	if sharedEnv != nil {
-		sharedEnv.TearDown(t)
-		sharedEnv = nil
-	}
-	if sharedStrictEnv != nil {
-		sharedStrictEnv.TearDown(t)
-		sharedStrictEnv = nil
-	}
+	envs := []*env.TestEnv{sharedEnv, sharedStrictEnv}
+	sharedEnv = nil
+	sharedStrictEnv = nil
+	env.TearDownAll(t, envs...)
 }
 
 func setupBackendAuthCORSEnv(t *testing.T) *env.TestEnv {
@@ -224,6 +222,7 @@ func buildBackendAuthCORSEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 	t.Helper()
 
 	s := env.NewTestEnv(platform.TestAPIGWBackendAuthCORS, platform.EchoRemote)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.SetAllowCors()
 
 	const apiName = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"

@@ -24,6 +24,7 @@ import (
 	"io/ioutil"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -170,8 +171,12 @@ func doHTTPWithClient(ctx context.Context, client *http.Client, targetURL, metho
 }
 
 // DoRawPathHTTP sends an HTTP request to hostPort using rawPathAndQuery
-// verbatim without client-side path cleaning or redirect following.
+// verbatim without client-side path cleaning, percent re-encoding, or redirect
+// following.
 func DoRawPathHTTP(ctx context.Context, hostPort, method, rawPathAndQuery, body string, headers map[string]string) (http.Header, int, string, error) {
+	if hasNonASCII(rawPathAndQuery) {
+		return doRawPathHTTPWire(ctx, hostPort, method, rawPathAndQuery, body, headers)
+	}
 	var bodyReader io.Reader
 	if body != "" {
 		bodyReader = strings.NewReader(body)
@@ -180,18 +185,25 @@ func DoRawPathHTTP(ctx context.Context, hostPort, method, rawPathAndQuery, body 
 	if err != nil {
 		return nil, 0, "", err
 	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	if strings.HasPrefix(rawPathAndQuery, "//") {
-		if path, query, ok := strings.Cut(rawPathAndQuery, "?"); ok {
-			req.URL.Path = path
-			req.URL.RawQuery = query
-		} else {
-			req.URL.Path = rawPathAndQuery
+		rawPath, rawQuery, hasQuery := strings.Cut(rawPathAndQuery, "?")
+		if unescaped, err := url.PathUnescape(rawPath); err == nil {
+			req.URL.Path = unescaped
+			req.URL.RawPath = rawPath
+			req.URL.RawQuery = rawQuery
+			req.URL.ForceQuery = hasQuery && rawQuery == ""
 		}
 	} else {
 		req.URL.Opaque = rawPathAndQuery
 	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
+	// Fall back to writing the raw HTTP/1.1 request line over TCP whenever
+	// net/url cannot preserve rawPathAndQuery verbatim (for example,
+	// "//"-prefixed paths with malformed percent-encoding such as %ZZ).
+	if req.URL.RequestURI() != rawPathAndQuery {
+		return doRawPathHTTPWire(ctx, hostPort, method, rawPathAndQuery, body, headers)
 	}
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -199,6 +211,63 @@ func DoRawPathHTTP(ctx context.Context, hostPort, method, rawPathAndQuery, body 
 		},
 	}
 	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return resp.Header, resp.StatusCode, string(respBody), nil
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func doRawPathHTTPWire(ctx context.Context, hostPort, method, rawPathAndQuery, body string, headers map[string]string) (http.Header, int, string, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return nil, 0, "", err
+		}
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, rawPathAndQuery, hostPort)
+	hasContentLength := false
+	for k, v := range headers {
+		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Connection") {
+			continue
+		}
+		if strings.EqualFold(k, "Content-Length") {
+			hasContentLength = true
+		}
+		fmt.Fprintf(&sb, "%s: %s\r\n", k, v)
+	}
+	if body != "" && !hasContentLength {
+		fmt.Fprintf(&sb, "Content-Length: %d\r\n", len(body))
+	}
+	sb.WriteString("\r\n")
+	sb.WriteString(body)
+	if _, err := io.WriteString(conn, sb.String()); err != nil {
+		return nil, 0, "", err
+	}
+	dummyReq, err := http.NewRequest(method, "http://"+hostPort, nil)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), dummyReq)
 	if err != nil {
 		return nil, 0, "", err
 	}

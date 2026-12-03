@@ -20,6 +20,7 @@ import (
 	"io/ioutil"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -43,6 +44,9 @@ type serviceResponse struct {
 type MockServiceCtrl struct {
 	s                  *httptest.Server
 	ch                 chan *utils.ServiceRequest
+	closed             chan struct{}
+	closeOnce          sync.Once
+	discardRequests    atomic.Bool
 	serverCerts        *tls.Certificate
 	url                string
 	count              *int32
@@ -66,7 +70,12 @@ func (h *serviceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	atomic.AddInt32(h.m.count, 1)
 	req.ReqBody, _ = ioutil.ReadAll(r.Body)
-	h.m.ch <- req
+	if !h.m.discardRequests.Load() {
+		select {
+		case h.m.ch <- req:
+		case <-h.m.closed:
+		}
+	}
 
 	if h.resp.respStatusCode != 0 {
 		w.WriteHeader(h.resp.respStatusCode)
@@ -101,6 +110,7 @@ func setReportResponse(serviceRolloutId string) []byte {
 func NewMockServiceCtrl(serviceName, rolloutId string) *MockServiceCtrl {
 	m := &MockServiceCtrl{
 		ch:                 make(chan *utils.ServiceRequest, 100),
+		closed:             make(chan struct{}),
 		count:              new(int32),
 		serviceName:        serviceName,
 		getRequestsTimeout: defaultTimeout,
@@ -325,6 +335,30 @@ func (m *MockServiceCtrl) DrainRequests() {
 			return
 		}
 	}
+}
+
+// SetDiscardRequests controls whether incoming Service Control requests are
+// discarded instead of buffered in the request channel. Shared test
+// environments that never inspect Service Control payloads should enable this
+// to prevent the channel buffer from filling under repeated test runs.
+func (m *MockServiceCtrl) SetDiscardRequests(discard bool) {
+	m.discardRequests.Store(discard)
+	if discard {
+		m.DrainRequests()
+	}
+}
+
+// Close unblocks any waiting request handlers and shuts down the underlying
+// HTTP test server if started.
+func (m *MockServiceCtrl) Close() {
+	m.closeOnce.Do(func() {
+		if m.closed != nil {
+			close(m.closed)
+		}
+		if m.s != nil {
+			m.s.Close()
+		}
+	})
 }
 
 // WaitForReportedOperation reads up to maxAttempts requests from the mock

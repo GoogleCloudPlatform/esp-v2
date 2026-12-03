@@ -172,6 +172,7 @@ func setupTraversalEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWPathMutationTraversal, platform.EchoSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.EnableEchoServerRootPathHandler()
 
 	const svc = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"

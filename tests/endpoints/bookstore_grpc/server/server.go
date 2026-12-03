@@ -214,8 +214,12 @@ func testDecorator(ctx context.Context) error {
 
 	if len(md.Get("x-require-backend-auth")) > 0 {
 		authVals := md.Get("authorization")
-		if len(authVals) == 0 || authVals[0] != components.FakeBearerAuthHeader {
-			return status.Errorf(codes.Unauthenticated, "missing or invalid backend authorization metadata: %v", authVals)
+		wantAuth := components.FakeBearerAuthHeader
+		if expected := md.Get("x-expected-backend-auth-token"); len(expected) > 0 && expected[0] != "" {
+			wantAuth = "Bearer " + expected[0]
+		}
+		if len(authVals) == 0 || authVals[0] != wantAuth {
+			return status.Errorf(codes.Unauthenticated, "missing or invalid backend authorization metadata: got %v, want %q", authVals, wantAuth)
 		}
 	}
 

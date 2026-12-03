@@ -34,8 +34,8 @@ import (
 )
 
 const (
-	apiName            = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
-	reportWaitAttempts = 4
+	apiName              = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
+	unknownOperationName = "<Unknown Operation Name>"
 )
 
 var (
@@ -58,14 +58,22 @@ func TestExactRouteSingleMethod(t *testing.T) {
 	exactURL := s.ListenerURL("/v1/exact")
 	_, gotStatus, body, err := utils.DoHTTPNoRedirect(t.Context(), exactURL, http.MethodGet, "", nil)
 	if err != nil {
-		t.Errorf("utils.DoHTTPNoRedirect(GET %q) failed: %v", exactURL, err)
-	} else if gotStatus != http.StatusOK {
+		t.Fatalf("utils.DoHTTPNoRedirect(GET %q) failed: %v", exactURL, err)
+	}
+	if gotStatus != http.StatusOK {
 		t.Errorf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", exactURL, gotStatus, body, http.StatusOK)
-	} else {
-		wantOp := apiName + ".ExactGet"
-		if _, err := s.ServiceControlServer.WaitForReportedOperation(wantOp, reportWaitAttempts); err != nil {
-			t.Errorf("WaitForReportedOperation(%q) after GET %q failed: %v", wantOp, exactURL, err)
-		}
+	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", exactURL, err)
+	}
+	wantGet := utils.ServiceControlExpectation{
+		OperationName: apiName + ".ExactGet",
+		HTTPMethod:    http.MethodGet,
+		HTTPStatus:    http.StatusOK,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantGet); err != nil {
+		t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", exactURL, err)
 	}
 
 	// An unconfigured HTTP method on a matched path template returns 405.
@@ -75,6 +83,18 @@ func TestExactRouteSingleMethod(t *testing.T) {
 	}
 	if gotStatus != http.StatusMethodNotAllowed {
 		t.Errorf("utils.DoHTTPNoRedirect(POST %q) status = %d (body %q), want %d", exactURL, gotStatus, body, http.StatusMethodNotAllowed)
+	}
+	scReqs, err = s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after POST %q failed: %v", exactURL, err)
+	}
+	wantPost := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodPost,
+		HTTPStatus:    http.StatusMethodNotAllowed,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantPost); err != nil {
+		t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", exactURL, err)
 	}
 }
 
@@ -101,10 +121,19 @@ func TestExactRouteMultipleMethods(t *testing.T) {
 				t.Fatalf("utils.DoHTTPNoRedirect(%s %q) failed: %v", tc.method, multiURL, err)
 			}
 			if gotStatus != http.StatusOK {
-				t.Fatalf("utils.DoHTTPNoRedirect(%s %q) status = %d (body %q), want %d", tc.method, multiURL, gotStatus, body, http.StatusOK)
+				t.Errorf("utils.DoHTTPNoRedirect(%s %q) status = %d (body %q), want %d", tc.method, multiURL, gotStatus, body, http.StatusOK)
 			}
-			if _, err := s.ServiceControlServer.WaitForReportedOperation(tc.wantOp, reportWaitAttempts); err != nil {
-				t.Errorf("WaitForReportedOperation(%q) after %s %q failed: %v", tc.wantOp, tc.method, multiURL, err)
+			scReqs, err := s.ServiceControlServer.GetRequests(1)
+			if err != nil {
+				t.Fatalf("ServiceControlServer.GetRequests(1) after %s %q failed: %v", tc.method, multiURL, err)
+			}
+			want := utils.ServiceControlExpectation{
+				OperationName: tc.wantOp,
+				HTTPMethod:    tc.method,
+				HTTPStatus:    http.StatusOK,
+			}
+			if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
+				t.Errorf("utils.VerifyReportRequest(%s %q) failed: %v", tc.method, multiURL, err)
 			}
 		})
 	}
@@ -116,6 +145,18 @@ func TestExactRouteMultipleMethods(t *testing.T) {
 	if gotStatus != http.StatusMethodNotAllowed {
 		t.Errorf("utils.DoHTTPNoRedirect(PUT %q) status = %d (body %q), want %d", multiURL, gotStatus, body, http.StatusMethodNotAllowed)
 	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after PUT %q failed: %v", multiURL, err)
+	}
+	wantPut := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodPut,
+		HTTPStatus:    http.StatusMethodNotAllowed,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantPut); err != nil {
+		t.Errorf("utils.VerifyReportRequest(PUT %q) failed: %v", multiURL, err)
+	}
 }
 
 // TestPrefixWildcardSingleMethod verifies that a single-segment wildcard route
@@ -126,14 +167,22 @@ func TestPrefixWildcardSingleMethod(t *testing.T) {
 	shelfURL := s.ListenerURL("/v1/shelves/123")
 	_, gotStatus, body, err := utils.DoHTTPNoRedirect(t.Context(), shelfURL, http.MethodGet, "", nil)
 	if err != nil {
-		t.Errorf("utils.DoHTTPNoRedirect(GET %q) failed: %v", shelfURL, err)
-	} else if gotStatus != http.StatusOK {
+		t.Fatalf("utils.DoHTTPNoRedirect(GET %q) failed: %v", shelfURL, err)
+	}
+	if gotStatus != http.StatusOK {
 		t.Errorf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", shelfURL, gotStatus, body, http.StatusOK)
-	} else {
-		wantOp := apiName + ".PrefixGetShelf"
-		if _, err := s.ServiceControlServer.WaitForReportedOperation(wantOp, reportWaitAttempts); err != nil {
-			t.Errorf("WaitForReportedOperation(%q) after GET %q failed: %v", wantOp, shelfURL, err)
-		}
+	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", shelfURL, err)
+	}
+	wantShelf := utils.ServiceControlExpectation{
+		OperationName: apiName + ".PrefixGetShelf",
+		HTTPMethod:    http.MethodGet,
+		HTTPStatus:    http.StatusOK,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantShelf); err != nil {
+		t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", shelfURL, err)
 	}
 
 	// A multi-segment path does not match single-segment wildcard * and
@@ -145,6 +194,18 @@ func TestPrefixWildcardSingleMethod(t *testing.T) {
 	}
 	if gotStatus != http.StatusNotFound {
 		t.Errorf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", booksURL, gotStatus, body, http.StatusNotFound)
+	}
+	scReqs, err = s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", booksURL, err)
+	}
+	wantNotFound := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodGet,
+		HTTPStatus:    http.StatusNotFound,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantNotFound); err != nil {
+		t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", booksURL, err)
 	}
 }
 
@@ -171,10 +232,19 @@ func TestPrefixWildcardMultipleMethods(t *testing.T) {
 				t.Fatalf("utils.DoHTTPNoRedirect(%s %q) failed: %v", tc.method, itemURL, err)
 			}
 			if gotStatus != http.StatusOK {
-				t.Fatalf("utils.DoHTTPNoRedirect(%s %q) status = %d (body %q), want %d", tc.method, itemURL, gotStatus, body, http.StatusOK)
+				t.Errorf("utils.DoHTTPNoRedirect(%s %q) status = %d (body %q), want %d", tc.method, itemURL, gotStatus, body, http.StatusOK)
 			}
-			if _, err := s.ServiceControlServer.WaitForReportedOperation(tc.wantOp, reportWaitAttempts); err != nil {
-				t.Errorf("WaitForReportedOperation(%q) after %s %q failed: %v", tc.wantOp, tc.method, itemURL, err)
+			scReqs, err := s.ServiceControlServer.GetRequests(1)
+			if err != nil {
+				t.Fatalf("ServiceControlServer.GetRequests(1) after %s %q failed: %v", tc.method, itemURL, err)
+			}
+			want := utils.ServiceControlExpectation{
+				OperationName: tc.wantOp,
+				HTTPMethod:    tc.method,
+				HTTPStatus:    http.StatusOK,
+			}
+			if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
+				t.Errorf("utils.VerifyReportRequest(%s %q) failed: %v", tc.method, itemURL, err)
 			}
 		})
 	}
@@ -185,6 +255,18 @@ func TestPrefixWildcardMultipleMethods(t *testing.T) {
 	}
 	if gotStatus != http.StatusMethodNotAllowed {
 		t.Errorf("utils.DoHTTPNoRedirect(POST %q) status = %d (body %q), want %d", itemURL, gotStatus, body, http.StatusMethodNotAllowed)
+	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after POST %q failed: %v", itemURL, err)
+	}
+	wantPost := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodPost,
+		HTTPStatus:    http.StatusMethodNotAllowed,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantPost); err != nil {
+		t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", itemURL, err)
 	}
 }
 
@@ -199,11 +281,19 @@ func TestMultiSegmentWildcardRoute(t *testing.T) {
 		t.Fatalf("utils.DoHTTPNoRedirect(GET %q) failed: %v", deepURL, err)
 	}
 	if gotStatus != http.StatusOK {
-		t.Fatalf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", deepURL, gotStatus, body, http.StatusOK)
+		t.Errorf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", deepURL, gotStatus, body, http.StatusOK)
 	}
-	wantOp := apiName + ".DeepWildcard"
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(wantOp, reportWaitAttempts); err != nil {
-		t.Errorf("WaitForReportedOperation(%q) after GET %q failed: %v", wantOp, deepURL, err)
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", deepURL, err)
+	}
+	want := utils.ServiceControlExpectation{
+		OperationName: apiName + ".DeepWildcard",
+		HTTPMethod:    http.MethodGet,
+		HTTPStatus:    http.StatusOK,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
+		t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", deepURL, err)
 	}
 }
 
@@ -216,14 +306,22 @@ func TestCommonNonStandardHTTPMethods(t *testing.T) {
 	nonStdURL := s.ListenerURL("/v1/nonstd")
 	_, gotStatus, body, err := utils.DoHTTPNoRedirect(t.Context(), nonStdURL, http.MethodOptions, "", nil)
 	if err != nil {
-		t.Errorf("utils.DoHTTPNoRedirect(OPTIONS %q) failed: %v", nonStdURL, err)
-	} else if gotStatus != http.StatusOK {
+		t.Fatalf("utils.DoHTTPNoRedirect(OPTIONS %q) failed: %v", nonStdURL, err)
+	}
+	if gotStatus != http.StatusOK {
 		t.Errorf("utils.DoHTTPNoRedirect(OPTIONS %q) status = %d (body %q), want %d", nonStdURL, gotStatus, body, http.StatusOK)
-	} else {
-		wantOp := apiName + ".NonStdOptions"
-		if _, err := s.ServiceControlServer.WaitForReportedOperation(wantOp, reportWaitAttempts); err != nil {
-			t.Errorf("WaitForReportedOperation(%q) after OPTIONS %q failed: %v", wantOp, nonStdURL, err)
-		}
+	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after OPTIONS %q failed: %v", nonStdURL, err)
+	}
+	wantOpts := utils.ServiceControlExpectation{
+		OperationName: apiName + ".NonStdOptions",
+		HTTPMethod:    http.MethodOptions,
+		HTTPStatus:    http.StatusOK,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantOpts); err != nil {
+		t.Errorf("utils.VerifyReportRequest(OPTIONS %q) failed: %v", nonStdURL, err)
 	}
 
 	_, gotStatus, body, err = utils.DoHTTPNoRedirect(t.Context(), nonStdURL, http.MethodTrace, "", nil)
@@ -233,10 +331,23 @@ func TestCommonNonStandardHTTPMethods(t *testing.T) {
 	if gotStatus != http.StatusMethodNotAllowed {
 		t.Errorf("utils.DoHTTPNoRedirect(TRACE %q) status = %d (body %q), want %d", nonStdURL, gotStatus, body, http.StatusMethodNotAllowed)
 	}
+	scReqs, err = s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after TRACE %q failed: %v", nonStdURL, err)
+	}
+	wantTrace := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodTrace,
+		HTTPStatus:    http.StatusMethodNotAllowed,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantTrace); err != nil {
+		t.Errorf("utils.VerifyReportRequest(TRACE %q) failed: %v", nonStdURL, err)
+	}
 }
 
 // TestArbitraryHTTPMethodRejected verifies that an arbitrary unrecognized HTTP
-// verb is rejected with 400 Bad Request.
+// verb is rejected with 400 Bad Request and reported to Service Control as an
+// unknown operation.
 func TestArbitraryHTTPMethodRejected(t *testing.T) {
 	s := setupRouteMatchingEnv(t)
 
@@ -248,6 +359,17 @@ func TestArbitraryHTTPMethodRejected(t *testing.T) {
 	}
 	if want := "400 Bad Request"; !strings.Contains(gotStatusLine, want) {
 		t.Errorf("utils.SendRawTCPStatusLine(%q, FOOBAR) = %q, want substring %q", addr, gotStatusLine, want)
+	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after FOOBAR %q failed: %v", addr, err)
+	}
+	want := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPStatus:    http.StatusBadRequest,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
+		t.Errorf("utils.VerifyReportRequest(FOOBAR %q) failed: %v", addr, err)
 	}
 }
 
@@ -262,14 +384,22 @@ func TestSingleSegmentWildcardTraversalNormalized(t *testing.T) {
 	inBoundsURL := s.ListenerURL("/v1/shelves/subdir/%2E%2E/100")
 	_, gotStatus, body, err := utils.DoHTTPNoRedirect(t.Context(), inBoundsURL, http.MethodGet, "", nil)
 	if err != nil {
-		t.Errorf("utils.DoHTTPNoRedirect(GET %q) failed: %v", inBoundsURL, err)
-	} else if gotStatus != http.StatusOK {
+		t.Fatalf("utils.DoHTTPNoRedirect(GET %q) failed: %v", inBoundsURL, err)
+	}
+	if gotStatus != http.StatusOK {
 		t.Errorf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", inBoundsURL, gotStatus, body, http.StatusOK)
-	} else {
-		wantOp := apiName + ".PrefixGetShelf"
-		if _, err := s.ServiceControlServer.WaitForReportedOperation(wantOp, reportWaitAttempts); err != nil {
-			t.Errorf("WaitForReportedOperation(%q) after GET %q failed: %v", wantOp, inBoundsURL, err)
-		}
+	}
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", inBoundsURL, err)
+	}
+	wantInBounds := utils.ServiceControlExpectation{
+		OperationName: apiName + ".PrefixGetShelf",
+		HTTPMethod:    http.MethodGet,
+		HTTPStatus:    http.StatusOK,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantInBounds); err != nil {
+		t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", inBoundsURL, err)
 	}
 
 	// Out-of-bounds traversal /v1/shelves/%2E%2E/%2E%2E/etc/passwd
@@ -281,6 +411,18 @@ func TestSingleSegmentWildcardTraversalNormalized(t *testing.T) {
 	}
 	if gotStatus != http.StatusNotFound {
 		t.Errorf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", outOfBoundsURL, gotStatus, body, http.StatusNotFound)
+	}
+	scReqs, err = s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", outOfBoundsURL, err)
+	}
+	wantOutOfBounds := utils.ServiceControlExpectation{
+		OperationName: unknownOperationName,
+		HTTPMethod:    http.MethodGet,
+		HTTPStatus:    http.StatusNotFound,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantOutOfBounds); err != nil {
+		t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", outOfBoundsURL, err)
 	}
 }
 
@@ -323,10 +465,19 @@ func TestOverlappingRoutesPrecedence(t *testing.T) {
 				t.Fatalf("utils.DoHTTPNoRedirect(GET %q) failed: %v", targetURL, err)
 			}
 			if gotStatus != http.StatusOK {
-				t.Fatalf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", targetURL, gotStatus, body, http.StatusOK)
+				t.Errorf("utils.DoHTTPNoRedirect(GET %q) status = %d (body %q), want %d", targetURL, gotStatus, body, http.StatusOK)
 			}
-			if _, err := s.ServiceControlServer.WaitForReportedOperation(tc.wantOp, reportWaitAttempts); err != nil {
-				t.Errorf("WaitForReportedOperation(%q) after GET %q failed: %v", tc.wantOp, targetURL, err)
+			scReqs, err := s.ServiceControlServer.GetRequests(1)
+			if err != nil {
+				t.Fatalf("ServiceControlServer.GetRequests(1) after GET %q failed: %v", targetURL, err)
+			}
+			want := utils.ServiceControlExpectation{
+				OperationName: tc.wantOp,
+				HTTPMethod:    http.MethodGet,
+				HTTPStatus:    http.StatusOK,
+			}
+			if err := utils.VerifyReportRequest(scReqs[0], want); err != nil {
+				t.Errorf("utils.VerifyReportRequest(GET %q) failed: %v", targetURL, err)
 			}
 		})
 	}
@@ -336,14 +487,10 @@ func tearDownRouteMatchingEnvs(t *testing.T) {
 	if t != nil {
 		t.Helper()
 	}
-	if sharedRouteMatchingEnv != nil {
-		sharedRouteMatchingEnv.TearDown(t)
-		sharedRouteMatchingEnv = nil
-	}
-	if sharedRouteMatchingStrictEnv != nil {
-		sharedRouteMatchingStrictEnv.TearDown(t)
-		sharedRouteMatchingStrictEnv = nil
-	}
+	envs := []*env.TestEnv{sharedRouteMatchingEnv, sharedRouteMatchingStrictEnv}
+	sharedRouteMatchingEnv = nil
+	sharedRouteMatchingStrictEnv = nil
+	env.TearDownAll(t, envs...)
 }
 
 func buildRouteMatchingEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
@@ -440,7 +587,6 @@ func buildRouteMatchingEnv(t *testing.T, extraArgs ...string) *env.TestEnv {
 func setupRouteMatchingEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
 	if sharedRouteMatchingEnv != nil {
-		sharedRouteMatchingEnv.ServiceControlServer.DrainRequests()
 		return sharedRouteMatchingEnv
 	}
 	tearDownRouteMatchingEnvs(t)
@@ -451,7 +597,6 @@ func setupRouteMatchingEnv(t *testing.T) *env.TestEnv {
 func setupRouteMatchingStrictEnv(t *testing.T) *env.TestEnv {
 	t.Helper()
 	if sharedRouteMatchingStrictEnv != nil {
-		sharedRouteMatchingStrictEnv.ServiceControlServer.DrainRequests()
 		return sharedRouteMatchingStrictEnv
 	}
 	tearDownRouteMatchingEnvs(t)

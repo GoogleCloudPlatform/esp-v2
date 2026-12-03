@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,14 +42,15 @@ import (
 
 const echoAPIName = "1.echo_api_endpoints_cloudesf_testing_cloud_goog"
 
-var sharedEnv *env.TestEnv
+var (
+	sharedEnv     *env.TestEnv
+	apiKeyCounter atomic.Int64
+)
 
 // TestMain runs the test suite and tears down shared test environments.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedEnv != nil {
-		sharedEnv.TearDown(nil)
-	}
+	env.TearDownAll(nil, sharedEnv)
 	os.Exit(code)
 }
 
@@ -64,6 +66,20 @@ func TestMultiSegmentWildcardOpenTokenInjection(t *testing.T) {
 	want := `{"Authorization": "Bearer fake-token-edge-deep-open", "RequestURI": "/bearertoken/edge/deep/a/b/c"}`
 	if err := util.JsonEqual(want, string(resp)); err != nil {
 		t.Errorf("client.DoWithHeaders(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
+	}
+
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) for %q failed: %v", reqURL, err)
+	}
+	wantSC := utils.ServiceControlExpectation{
+		OperationName:         echoAPIName + ".EdgeDeepOpen",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusOK,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+		t.Errorf("utils.VerifyReportRequest(%q) failed: %v", reqURL, err)
 	}
 }
 
@@ -85,6 +101,20 @@ func TestExactShadowedWildcardTokenInjection(t *testing.T) {
 		if err := util.JsonEqual(wantPublic, string(resp)); err != nil {
 			t.Errorf("client.DoWithHeaders(%q, %q) response mismatch: %v", publicURL, http.MethodGet, err)
 		}
+
+		scReqs, err := s.ServiceControlServer.GetRequests(1)
+		if err != nil {
+			t.Fatalf("ServiceControlServer.GetRequests(1) for %q failed: %v", publicURL, err)
+		}
+		wantSC := utils.ServiceControlExpectation{
+			OperationName:         echoAPIName + ".EdgeShadowPublic",
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodGet,
+			HTTPStatus:            http.StatusOK,
+		}
+		if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+			t.Errorf("utils.VerifyReportRequest(%q) failed: %v", publicURL, err)
+		}
 	})
 
 	t.Run("protected_wildcard_without_jwt", func(t *testing.T) {
@@ -97,6 +127,20 @@ func TestExactShadowedWildcardTokenInjection(t *testing.T) {
 		}
 		if statusNoJWT != http.StatusUnauthorized {
 			t.Errorf("utils.DoHTTP(%q, %q) without JWT status = %d, want %d (body: %q)", protectedURL, http.MethodGet, statusNoJWT, http.StatusUnauthorized, body)
+		}
+
+		scReqs, err := s.ServiceControlServer.GetRequests(1)
+		if err != nil {
+			t.Fatalf("ServiceControlServer.GetRequests(1) for %q without JWT failed: %v", protectedURL, err)
+		}
+		wantSC := utils.ServiceControlExpectation{
+			OperationName:         echoAPIName + ".EdgeShadowProtected",
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodGet,
+			HTTPStatus:            http.StatusUnauthorized,
+		}
+		if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+			t.Errorf("utils.VerifyReportRequest(%q) without JWT failed: %v", protectedURL, err)
 		}
 	})
 
@@ -119,6 +163,20 @@ func TestExactShadowedWildcardTokenInjection(t *testing.T) {
 		if gotAuth, wantAuth := got["Authorization"], "Bearer fake-token-edge-shadow-protect"; gotAuth != wantAuth {
 			t.Errorf("utils.DoHTTP(%q, %q) Authorization = %q, want %q", protectedURL, http.MethodGet, gotAuth, wantAuth)
 		}
+
+		scReqs, err := s.ServiceControlServer.GetRequests(1)
+		if err != nil {
+			t.Fatalf("ServiceControlServer.GetRequests(1) for %q with JWT failed: %v", protectedURL, err)
+		}
+		wantSC := utils.ServiceControlExpectation{
+			OperationName:         echoAPIName + ".EdgeShadowProtected",
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodGet,
+			HTTPStatus:            http.StatusOK,
+		}
+		if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+			t.Errorf("utils.VerifyReportRequest(%q) with JWT failed: %v", protectedURL, err)
+		}
 	})
 }
 
@@ -137,17 +195,28 @@ func TestMultiSegmentWildcardCombinedAPIKeyTokenInjection(t *testing.T) {
 	if statusNoKey != http.StatusUnauthorized {
 		t.Errorf("utils.DoHTTP(%q, %q) without API key status = %d, want %d (body: %q)", noKeyURL, http.MethodGet, statusNoKey, http.StatusUnauthorized, bodyNoKey)
 	}
-	// Consume the 401 ReportRequest (and any batched reports from earlier tests
-	// sharing this env) before sending the authorized request so no stale
-	// report races with the subsequent Check+Report pair.
-	if _, err := s.ServiceControlServer.WaitForReportedOperation(echoAPIName+".EdgeDeepAPIKey", 4); err != nil {
-		t.Fatalf("ServiceControlServer.WaitForReportedOperation(%q, 4) after 401 on %q failed: %v", echoAPIName+".EdgeDeepAPIKey", noKeyURL, err)
+	noKeyReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) after 401 on %q failed: %v", noKeyURL, err)
+	}
+	wantNoKeySC := utils.ServiceControlExpectation{
+		OperationName:         echoAPIName + ".EdgeDeepAPIKey",
+		ExpectEmptyConsumerID: true,
+		HTTPMethod:            http.MethodGet,
+		HTTPStatus:            http.StatusUnauthorized,
+	}
+	if err := utils.VerifyReportRequest(noKeyReqs[0], wantNoKeySC); err != nil {
+		t.Errorf("utils.VerifyReportRequest(%q) after 401 failed: %v", noKeyURL, err)
 	}
 
-	// With both query ?key=query-api-key-edge and header X-Api-Key: header-key,
-	// ESPv2 returns 200 OK, injects the backend token, and selects the query
-	// key.
-	withKeyURL := s.ListenerURL("/bearertoken/edge/apikey/x/y?key=query-api-key-edge")
+	// Use a unique API key per invocation so repeated runs (-count=N) against
+	// the shared Envoy instance do not hit the Service Control Check cache.
+	apiKey := fmt.Sprintf("query-api-key-edge-%d", apiKeyCounter.Add(1))
+
+	// With both query ?key=<apiKey> and header X-Api-Key: header-key, ESPv2
+	// returns 200 OK, injects the backend token, and selects the query key.
+	withKeyPath := "/bearertoken/edge/apikey/x/y?key=" + apiKey
+	withKeyURL := s.ListenerURL(withKeyPath)
 	_, statusWithKey, bodyWithKey, err := utils.DoHTTP(t.Context(), withKeyURL, http.MethodGet, "", map[string]string{
 		"X-Api-Key": "header-key",
 	})
@@ -157,7 +226,7 @@ func TestMultiSegmentWildcardCombinedAPIKeyTokenInjection(t *testing.T) {
 	if statusWithKey != http.StatusOK {
 		t.Fatalf("utils.DoHTTP(%q, %q) with combined API key status = %d, want %d (body: %q)", withKeyURL, http.MethodGet, statusWithKey, http.StatusOK, bodyWithKey)
 	}
-	want := `{"Authorization": "Bearer fake-token-edge-deep-apikey", "RequestURI": "/bearertoken/edge/apikey/x/y?key=query-api-key-edge"}`
+	want := fmt.Sprintf(`{"Authorization": "Bearer fake-token-edge-deep-apikey", "RequestURI": %q}`, withKeyPath)
 	if err := util.JsonEqual(want, bodyWithKey); err != nil {
 		t.Errorf("utils.DoHTTP(%q, %q) response mismatch: %v", withKeyURL, http.MethodGet, err)
 	}
@@ -168,7 +237,7 @@ func TestMultiSegmentWildcardCombinedAPIKeyTokenInjection(t *testing.T) {
 	}
 	wantSC := utils.ServiceControlExpectation{
 		OperationName: echoAPIName + ".EdgeDeepAPIKey",
-		ConsumerID:    "api_key:query-api-key-edge",
+		ConsumerID:    "api_key:" + apiKey,
 		HTTPMethod:    http.MethodGet,
 		HTTPStatus:    http.StatusOK,
 	}
@@ -196,6 +265,20 @@ func TestMultiSegmentWildcardNonStandardMethodsHTTPREST(t *testing.T) {
 		if err := util.JsonEqual(want, optionsBody); err != nil {
 			t.Errorf("utils.DoHTTP(%q, %q) response mismatch: %v", reqURL, http.MethodOptions, err)
 		}
+
+		scReqs, err := s.ServiceControlServer.GetRequests(1)
+		if err != nil {
+			t.Fatalf("ServiceControlServer.GetRequests(1) for %q (%s) failed: %v", reqURL, http.MethodOptions, err)
+		}
+		wantSC := utils.ServiceControlExpectation{
+			OperationName:         echoAPIName + ".EdgeNonStdOptions",
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodOptions,
+			HTTPStatus:            http.StatusOK,
+		}
+		if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+			t.Errorf("utils.VerifyReportRequest(%q, %s) failed: %v", reqURL, http.MethodOptions, err)
+		}
 	})
 
 	t.Run("trace", func(t *testing.T) {
@@ -206,11 +289,26 @@ func TestMultiSegmentWildcardNonStandardMethodsHTTPREST(t *testing.T) {
 		if traceStatus != http.StatusMethodNotAllowed {
 			t.Errorf("utils.DoHTTP(%q, %q) status = %d, want %d (body: %q)", reqURL, http.MethodTrace, traceStatus, http.StatusMethodNotAllowed, traceBody)
 		}
+
+		scReqs, err := s.ServiceControlServer.GetRequests(1)
+		if err != nil {
+			t.Fatalf("ServiceControlServer.GetRequests(1) for %q (%s) failed: %v", reqURL, http.MethodTrace, err)
+		}
+		wantSC := utils.ServiceControlExpectation{
+			OperationName:         "<Unknown Operation Name>",
+			ExpectEmptyConsumerID: true,
+			HTTPMethod:            http.MethodTrace,
+			HTTPStatus:            http.StatusMethodNotAllowed,
+		}
+		if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+			t.Errorf("utils.VerifyReportRequest(%q, %s) failed: %v", reqURL, http.MethodTrace, err)
+		}
 	})
 }
 
 // TestMultiSegmentWildcardArbitraryVerbHTTPREST verifies that an arbitrary HTTP
-// verb (FOOBAR) sent over raw TCP is rejected with 400 Bad Request.
+// verb (FOOBAR) sent over raw TCP is rejected with 400 Bad Request and
+// reported to Service Control under <Unknown Operation Name>.
 func TestMultiSegmentWildcardArbitraryVerbHTTPREST(t *testing.T) {
 	s := setupBackendAuthEdgeEnv(t)
 	addr := s.ListenerAddr()
@@ -222,6 +320,19 @@ func TestMultiSegmentWildcardArbitraryVerbHTTPREST(t *testing.T) {
 	}
 	if !strings.Contains(statusLine, "400 Bad Request") {
 		t.Errorf("utils.SendRawTCPStatusLine(%q, FOOBAR) = %q, want status containing %q", addr, strings.TrimSpace(statusLine), "400 Bad Request")
+	}
+
+	scReqs, err := s.ServiceControlServer.GetRequests(1)
+	if err != nil {
+		t.Fatalf("ServiceControlServer.GetRequests(1) for FOOBAR on %q failed: %v", addr, err)
+	}
+	wantSC := utils.ServiceControlExpectation{
+		OperationName:         "<Unknown Operation Name>",
+		ExpectEmptyConsumerID: true,
+		HTTPStatus:            http.StatusBadRequest,
+	}
+	if err := utils.VerifyReportRequest(scReqs[0], wantSC); err != nil {
+		t.Errorf("utils.VerifyReportRequest(%q, FOOBAR) failed: %v", addr, err)
 	}
 }
 

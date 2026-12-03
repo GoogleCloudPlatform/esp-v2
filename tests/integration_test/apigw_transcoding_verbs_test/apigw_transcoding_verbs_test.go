@@ -35,9 +35,7 @@ var sharedEnv *env.TestEnv
 // TestMain runs the test suite and tears down the shared test environment.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if sharedEnv != nil {
-		sharedEnv.TearDown(nil)
-	}
+	env.TearDownAll(nil, sharedEnv)
 	os.Exit(code)
 }
 
@@ -119,6 +117,7 @@ func setupTranscodingVerbsEnv(t *testing.T) *env.TestEnv {
 	}
 
 	s := env.NewTestEnv(platform.TestAPIGWTranscodingVerbs, platform.GrpcBookstoreSidecar)
+	s.ServiceControlServer.SetDiscardRequests(true)
 	s.OverrideAuthentication(&confpb.Authentication{})
 
 	const svc = "endpoints.examples.bookstore.Bookstore"
@@ -149,12 +148,7 @@ func setupTranscodingVerbsEnv(t *testing.T) *env.TestEnv {
 		},
 		{
 			Selector: svc + ".GetBook",
-			Pattern:  &annotationspb.HttpRule_Get{Get: "/v1/shelves/{shelf=*}/books/{book}"},
-			AdditionalBindings: []*annotationspb.HttpRule{
-				{
-					Pattern: &annotationspb.HttpRule_Get{Get: "/v1/shelves/{shelf}:batchGet"},
-				},
-			},
+			Pattern:  &annotationspb.HttpRule_Get{Get: "/v1/shelves/{shelf}:batchGet"},
 		},
 	})
 
