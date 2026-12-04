@@ -171,7 +171,7 @@ func TestExactAPIKeyNullBytesAndCRLF(t *testing.T) {
 
 // TestExactAPIKeyPathTraversal verifies that raw (/../) and percent-encoded
 // (%2E%2E) dot-segment traversals resolving to an API-key-protected exact POST
-// route (/echo) pass Service Control Check and Report.
+// route (/echo) enforce API-key authentication (401 without key, 200 with key).
 func TestExactAPIKeyPathTraversal(t *testing.T) {
 	s := setupExactAPIKeyNormEnv(t)
 
@@ -224,6 +224,39 @@ func TestExactAPIKeyPathTraversal(t *testing.T) {
 			}
 			if err := utils.VerifyCheckAndReportRequests(scRequests, wantSC); err != nil {
 				t.Errorf("utils.VerifyCheckAndReportRequests(POST %q) failed: %v", rawPath, err)
+			}
+		})
+	}
+
+	unauthCases := []struct {
+		name    string
+		rawPath string
+	}{
+		{name: "raw_traversal_missing_api_key", rawPath: "/other/../echo"},
+		{name: "percent_encoded_traversal_missing_api_key", rawPath: "/foo/bar/%2E%2E/%2E%2E/echo"},
+	}
+	for _, tc := range unauthCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, tc.rawPath, `{"message":"unauth"}`, nil)
+			if err != nil {
+				t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", tc.rawPath, err)
+			}
+			if gotStatus != http.StatusUnauthorized {
+				t.Errorf("utils.DoRawPathHTTP(POST, %q) status = %d, want %d (body: %q)", tc.rawPath, gotStatus, http.StatusUnauthorized, gotBody)
+			}
+
+			scRequests, err := s.ServiceControlServer.GetRequests(1)
+			if err != nil {
+				t.Fatalf("s.ServiceControlServer.GetRequests(1) for POST %q failed: %v", tc.rawPath, err)
+			}
+			wantSC := utils.ServiceControlExpectation{
+				OperationName:         echoOperation,
+				ExpectEmptyConsumerID: true,
+				HTTPMethod:            http.MethodPost,
+				HTTPStatus:            http.StatusUnauthorized,
+			}
+			if err := utils.VerifyReportRequest(scRequests[0], wantSC); err != nil {
+				t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", tc.rawPath, err)
 			}
 		})
 	}
@@ -342,6 +375,39 @@ func TestExactAPIKeyDoubleAndTrailingSlashes(t *testing.T) {
 			}
 			if err := utils.VerifyCheckAndReportRequests(scRequests, wantSC); err != nil {
 				t.Errorf("utils.VerifyCheckAndReportRequests(POST %q) failed: %v", reqURL, err)
+			}
+		})
+	}
+
+	unauthCases := []struct {
+		name    string
+		rawPath string
+	}{
+		{name: "double_slash_missing_api_key", rawPath: "//echo"},
+		{name: "trailing_slash_missing_api_key", rawPath: "/echo/"},
+	}
+	for _, tc := range unauthCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, gotStatus, gotBody, err := utils.DoRawPathHTTP(t.Context(), s.ListenerAddr(), http.MethodPost, tc.rawPath, `{"message":"unauth"}`, nil)
+			if err != nil {
+				t.Fatalf("utils.DoRawPathHTTP(POST, %q) failed: %v", tc.rawPath, err)
+			}
+			if gotStatus != http.StatusUnauthorized {
+				t.Errorf("utils.DoRawPathHTTP(POST, %q) status = %d, want %d (body: %q)", tc.rawPath, gotStatus, http.StatusUnauthorized, gotBody)
+			}
+
+			scRequests, err := s.ServiceControlServer.GetRequests(1)
+			if err != nil {
+				t.Fatalf("s.ServiceControlServer.GetRequests(1) for POST %q failed: %v", tc.rawPath, err)
+			}
+			wantSC := utils.ServiceControlExpectation{
+				OperationName:         echoOperation,
+				ExpectEmptyConsumerID: true,
+				HTTPMethod:            http.MethodPost,
+				HTTPStatus:            http.StatusUnauthorized,
+			}
+			if err := utils.VerifyReportRequest(scRequests[0], wantSC); err != nil {
+				t.Errorf("utils.VerifyReportRequest(POST %q) failed: %v", tc.rawPath, err)
 			}
 		})
 	}

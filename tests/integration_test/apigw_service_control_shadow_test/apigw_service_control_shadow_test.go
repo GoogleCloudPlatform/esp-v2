@@ -195,9 +195,11 @@ func TestShadowedWildcardUnauthenticatedRequestsRejected(t *testing.T) {
 	s := setupShadowEnv(t)
 
 	testCases := []struct {
-		name   string
-		path   string
-		wantOp string
+		name      string
+		path      string
+		keySuffix string
+		headers   map[string]string
+		wantOp    string
 	}{
 		{
 			name:   "exact_shadowed_unauthenticated_wildcard",
@@ -214,12 +216,30 @@ func TestShadowedWildcardUnauthenticatedRequestsRejected(t *testing.T) {
 			path:   "/echoMethod/multi/private/deep/sub/path/resource",
 			wantOp: echoV2Service + ".EchoMethodParentWildcardAuth",
 		},
+		{
+			name: "multi_segment_jwt_only_missing_api_key",
+			path: "/echoMethod/multi/private/deep/sub/path/resource",
+			headers: map[string]string{
+				"Authorization": "Bearer " + testdata.FakeCloudTokenMultiAudiences,
+			},
+			wantOp: echoV2Service + ".EchoMethodParentWildcardAuth",
+		},
+		{
+			name:      "multi_segment_api_key_only_missing_jwt",
+			path:      "/echoMethod/multi/private/deep/sub/path/resource",
+			keySuffix: "shadow-multi-key-only",
+			wantOp:    echoV2Service + ".EchoMethodParentWildcardAuth",
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			reqURL := s.ListenerURL(tc.path)
-			_, gotStatus, gotBody, err := utils.DoHTTPNoRedirect(t.Context(), reqURL, http.MethodGet, "", nil)
+			path := tc.path
+			if tc.keySuffix != "" {
+				path = fmt.Sprintf("%s?key=%s", tc.path, nextAPIKey(tc.keySuffix))
+			}
+			reqURL := s.ListenerURL(path)
+			_, gotStatus, gotBody, err := utils.DoHTTPNoRedirect(t.Context(), reqURL, http.MethodGet, "", tc.headers)
 			if err != nil {
 				t.Fatalf("utils.DoHTTPNoRedirect(GET, %q) failed: %v", reqURL, err)
 			}

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/esp-v2/src/go/util"
@@ -241,6 +242,9 @@ func TestOverlappingRoutesTokenInjection(t *testing.T) {
 	})
 	if err != nil || statusWildAuth != http.StatusUnauthorized {
 		t.Fatalf("GET /v1/shelves/100 with backend auth status = %d, err = %v, want %d (body: %q)", statusWildAuth, err, http.StatusUnauthorized, bodyWildAuth)
+	}
+	if !strings.Contains(bodyWildAuth, "got []") {
+		t.Errorf("GET /v1/shelves/100 with backend auth body = %q, want substring %q (confirming no injected backend token)", bodyWildAuth, "got []")
 	}
 	if scReqs, err := s.ServiceControlServer.GetRequests(1); err != nil {
 		t.Fatalf("GET /v1/shelves/100 with backend auth GetRequests(1) failed: %v", err)

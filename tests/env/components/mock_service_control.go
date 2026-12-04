@@ -35,6 +35,7 @@ import (
 const defaultTimeout = 2500 * time.Millisecond
 
 type serviceResponse struct {
+	mu             sync.RWMutex
 	reqType        utils.ServiceRequestType
 	respBody       []byte
 	respStatusCode int
@@ -77,11 +78,16 @@ func (h *serviceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if h.resp.respStatusCode != 0 {
-		w.WriteHeader(h.resp.respStatusCode)
+	h.resp.mu.RLock()
+	statusCode := h.resp.respStatusCode
+	respBody := h.resp.respBody
+	h.resp.mu.RUnlock()
+
+	if statusCode != 0 {
+		w.WriteHeader(statusCode)
 		return
 	}
-	_, _ = w.Write(h.resp.respBody)
+	_, _ = w.Write(respBody)
 }
 
 func setOKCheckResponse() []byte {
@@ -226,33 +232,52 @@ func (m *MockServiceCtrl) SetGetRequestsTimeout(timeout time.Duration) {
 // SetCheckResponse sets the response for the check of the service control.
 func (m *MockServiceCtrl) SetCheckResponse(checkResponse *scpb.CheckResponse) {
 	req_b, _ := proto.Marshal(checkResponse)
-	(m.checkHandler).(*serviceHandler).resp.respBody = req_b
+	resp := (m.checkHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respBody = req_b
+	resp.mu.Unlock()
 }
 
 // SetCheckResponseStatus sets the response status code for the check of the service control.
 func (m *MockServiceCtrl) SetCheckResponseStatus(status int) {
-	(m.checkHandler).(*serviceHandler).resp.respStatusCode = status
+	resp := (m.checkHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respStatusCode = status
+	resp.mu.Unlock()
 }
 
 // SetQuotaResponseStatus sets the response status code for the quota of the service control.
 func (m *MockServiceCtrl) SetQuotaResponseStatus(status int) {
-	(m.quotaHandler).(*serviceHandler).resp.respStatusCode = status
+	resp := (m.quotaHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respStatusCode = status
+	resp.mu.Unlock()
 }
 
-// SetCheckResponse sets the response for the check of the service control.
+// SetQuotaResponse sets the response for the quota check of the service control.
 func (m *MockServiceCtrl) SetQuotaResponse(quotaResponse *scpb.AllocateQuotaResponse) {
 	req_b, _ := proto.Marshal(quotaResponse)
-	(m.quotaHandler).(*serviceHandler).resp.respBody = req_b
+	resp := (m.quotaHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respBody = req_b
+	resp.mu.Unlock()
 }
 
 // SetReportResponseStatus sets the status of the report response of the service control.
 func (m *MockServiceCtrl) SetReportResponseStatus(statusCode int) {
-	(m.reportHandler).(*serviceHandler).resp.respStatusCode = statusCode
+	resp := (m.reportHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respStatusCode = statusCode
+	resp.mu.Unlock()
 }
 
-// SetReportResponseStatus sets the status of the report response of the service control.
+// SetRolloutIdConfigIdInReport sets the rollout ID in the report response of the service control.
 func (m *MockServiceCtrl) SetRolloutIdConfigIdInReport(newRolloutId string) {
-	(m.reportHandler).(*serviceHandler).resp.respBody = setReportResponse(newRolloutId)
+	body := setReportResponse(newRolloutId)
+	resp := (m.reportHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respBody = body
+	resp.mu.Unlock()
 }
 
 // GetRequests returns a slice of requests received.
@@ -325,9 +350,7 @@ func (m *MockServiceCtrl) VerifyRequestCount(wantRequestCount int) error {
 	return nil
 }
 
-// DrainRequests immediately drains any buffered requests without waiting for
-// timeout.
-func (m *MockServiceCtrl) DrainRequests() {
+func (m *MockServiceCtrl) drainRequests() {
 	for {
 		select {
 		case <-m.ch:
@@ -344,7 +367,7 @@ func (m *MockServiceCtrl) DrainRequests() {
 func (m *MockServiceCtrl) SetDiscardRequests(discard bool) {
 	m.discardRequests.Store(discard)
 	if discard {
-		m.DrainRequests()
+		m.drainRequests()
 	}
 }
 
@@ -359,31 +382,4 @@ func (m *MockServiceCtrl) Close() {
 			m.s.Close()
 		}
 	})
-}
-
-// WaitForReportedOperation reads up to maxAttempts requests from the mock
-// Service Control queue until a ReportRequest matching wantOp is observed.
-// It returns all observed operation names and an error if wantOp is not found.
-func (m *MockServiceCtrl) WaitForReportedOperation(wantOp string, maxAttempts int) ([]string, error) {
-	var seen []string
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		reqs, err := m.GetRequests(1)
-		if err != nil {
-			return seen, fmt.Errorf("waiting for ReportRequest %q (seen %q): %v", wantOp, seen, err)
-		}
-		if reqs[0].ReqType != utils.ReportRequest {
-			continue
-		}
-		reportReq, err := utils.UnmarshalReportRequest(reqs[0].ReqBody)
-		if err != nil {
-			return seen, fmt.Errorf("unmarshaling ReportRequest while waiting for %q: %v", wantOp, err)
-		}
-		for _, op := range reportReq.GetOperations() {
-			seen = append(seen, op.GetOperationName())
-			if op.GetOperationName() == wantOp {
-				return seen, nil
-			}
-		}
-	}
-	return seen, fmt.Errorf("reported operations = %q, want to include %q", seen, wantOp)
 }

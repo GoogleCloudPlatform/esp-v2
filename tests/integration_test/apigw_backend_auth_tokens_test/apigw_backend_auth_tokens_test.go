@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/esp-v2/src/go/util"
@@ -333,11 +335,13 @@ func TestGRPCWebPerMethodAuthDifferentiation(t *testing.T) {
 	addr := s.ListenerAddr()
 
 	tests := []struct {
-		name           string
-		method         string
-		headers        http.Header
-		wantGRPCStatus string
-		wantHTTPStatus int
+		name              string
+		method            string
+		headers           http.Header
+		wantGRPCStatus    string
+		wantGRPCMsgSubstr string
+		wantBody          string
+		wantHTTPStatus    int
 	}{
 		{
 			// ListBooks has JwtAudience configured -> backend_auth injects the
@@ -349,36 +353,54 @@ func TestGRPCWebPerMethodAuthDifferentiation(t *testing.T) {
 				"x-expected-backend-auth-token": []string{"fake-token-bookstore-list-books"},
 			},
 			wantGRPCStatus: "0",
+			wantBody:       `{"books":[{"id":"1001","title":"Alphabet"}]}`,
 			wantHTTPStatus: http.StatusOK,
 		},
 		{
-			// GetBook omits JwtAudience -> backend rejects with UNAUTHENTICATED
-			// (grpc-status 16) when x-require-backend-auth is set.
+			// GetBook omits JwtAudience -> backend receives no injected token
+			// (only MakeGRPCWebCall's empty "Bearer " header) and rejects with
+			// UNAUTHENTICATED (grpc-status 16) when x-require-backend-auth is set.
 			name:   "get_book_missing_backend_auth",
 			method: "GetBook",
 			headers: http.Header{
 				"x-require-backend-auth": []string{"true"},
 			},
-			wantGRPCStatus: "16",
-			wantHTTPStatus: http.StatusUnauthorized,
+			wantGRPCStatus:    "16",
+			wantGRPCMsgSubstr: "got [Bearer]",
+			wantHTTPStatus:    http.StatusUnauthorized,
 		},
 		{
 			// GetBook without x-require-backend-auth succeeds normally.
 			name:           "get_book_open",
 			method:         "GetBook",
 			wantGRPCStatus: "0",
+			wantBody:       `{"id":"1001","title":"Alphabet"}`,
 			wantHTTPStatus: http.StatusOK,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, trailer, err := bsclient.MakeGRPCWebCall(addr, tc.method, "", tc.headers)
+			resp, trailer, err := bsclient.MakeGRPCWebCall(addr, tc.method, "", tc.headers)
 			if err != nil {
 				t.Fatalf("bsclient.MakeGRPCWebCall(%q, %q) failed: %v", addr, tc.method, err)
 			}
 			if got := trailer["grpc-status"]; got != tc.wantGRPCStatus {
 				t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) grpc-status = %q, want %q", addr, tc.method, got, tc.wantGRPCStatus)
+			}
+			if tc.wantGRPCMsgSubstr != "" {
+				gotMsg := trailer["grpc-message"]
+				if unescaped, err := url.PathUnescape(gotMsg); err == nil {
+					gotMsg = unescaped
+				}
+				if !strings.Contains(gotMsg, tc.wantGRPCMsgSubstr) {
+					t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) grpc-message = %q, want substring %q", addr, tc.method, gotMsg, tc.wantGRPCMsgSubstr)
+				}
+			}
+			if tc.wantBody != "" {
+				if err := util.JsonEqual(tc.wantBody, resp); err != nil {
+					t.Errorf("bsclient.MakeGRPCWebCall(%q, %q) response mismatch: %v", addr, tc.method, err)
+				}
 			}
 			scReqs, err := s.ServiceControlServer.GetRequests(1)
 			if err != nil {
@@ -404,12 +426,13 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 	s := setupBookstoreBackendAuthStrictEnv(t)
 
 	tests := []struct {
-		name       string
-		path       string
-		headers    map[string]string
-		wantStatus int
-		wantBody   string
-		wantOp     string
+		name           string
+		path           string
+		headers        map[string]string
+		wantStatus     int
+		wantBody       string
+		wantBodySubstr string
+		wantOp         string
 	}{
 		{
 			// Static /v1/shelves/featured routes to ListShelves (has
@@ -426,12 +449,14 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 		},
 		{
 			// Parameterized /v1/shelves/100 routes to GetShelf (no JwtAudience)
-			// -> 401 when x-require-backend-auth is set.
-			name:       "wildcard_shelf_missing_backend_auth",
-			path:       "/v1/shelves/100",
-			headers:    map[string]string{"x-require-backend-auth": "true"},
-			wantStatus: http.StatusUnauthorized,
-			wantOp:     bookstoreSvc + ".GetShelf",
+			// -> backend receives no authorization metadata (got []) and
+			// rejects with 401 when x-require-backend-auth is set.
+			name:           "wildcard_shelf_missing_backend_auth",
+			path:           "/v1/shelves/100",
+			headers:        map[string]string{"x-require-backend-auth": "true"},
+			wantStatus:     http.StatusUnauthorized,
+			wantBodySubstr: "got []",
+			wantOp:         bookstoreSvc + ".GetShelf",
 		},
 		{
 			// Parameterized /v1/shelves/100 without x-require-backend-auth
@@ -464,9 +489,14 @@ func TestOverlappingRoutesGRPCTranscoding(t *testing.T) {
 			}
 			if status != tc.wantStatus {
 				t.Errorf("utils.DoHTTP(%q, %q) status = %d, want %d (body: %q)", reqURL, http.MethodGet, status, tc.wantStatus, body)
-			} else if tc.wantBody != "" {
-				if err := util.JsonEqual(tc.wantBody, body); err != nil {
-					t.Errorf("utils.DoHTTP(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
+			} else {
+				if tc.wantBody != "" {
+					if err := util.JsonEqual(tc.wantBody, body); err != nil {
+						t.Errorf("utils.DoHTTP(%q, %q) response mismatch: %v", reqURL, http.MethodGet, err)
+					}
+				}
+				if tc.wantBodySubstr != "" && !strings.Contains(body, tc.wantBodySubstr) {
+					t.Errorf("utils.DoHTTP(%q, %q) body = %q, want substring %q", reqURL, http.MethodGet, body, tc.wantBodySubstr)
 				}
 			}
 			scReqs, err := s.ServiceControlServer.GetRequests(1)

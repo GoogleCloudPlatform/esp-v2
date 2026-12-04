@@ -179,8 +179,12 @@ func TestNullByteInQueryString(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("GET %s status = %d, err = %v, want %d (body: %q)", reqPath, status, err, http.StatusOK, body)
 	}
-	if !strings.Contains(body, "value%00hidden") && !strings.Contains(body, `value\u0000hidden`) {
-		t.Errorf("GET %s body = %q, want substring %q or %q", reqPath, body, "value%00hidden", `value\u0000hidden`)
+	gotURI, err := parseEchoRawRequestURI(body)
+	if err != nil {
+		t.Fatalf("GET %s parseEchoRawRequestURI failed: %v", reqPath, err)
+	}
+	if gotURI != reqPath {
+		t.Errorf("GET %s RequestURI = %q, want %q", reqPath, gotURI, reqPath)
 	}
 }
 
