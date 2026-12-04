@@ -16,6 +16,7 @@ package platform
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"time"
 
@@ -183,6 +184,65 @@ const (
 	TestTracingProjectIdPrecedenceUnderscoreOverDot
 	TestTracingProjectIdDefaultFallback
 	TestTracingProjectIdNonGcpBypass
+	TestTraceContextPropagationHeadersTraceparent
+	TestTraceContextPropagationHeadersCloudTrace
+	TestTraceContextPropagationHeadersOutgoingOnly
+	TestTraceContextPropagationHeadersMultiFirst
+	TestTraceContextPropagationHeadersMultiSecond
+	TestTracingSampleRateZero
+	TestTracingSampleRateLow
+	TestTracingSampleRateHigh
+	TestTraceContextPropagationScCheckZeroSample
+	TestTraceContextPropagationScCheckCloudTrace
+	TestTraceContextPropagationScCheckGrpcTraceBin
+	TestReportTraceIdZeroSample
+	TestReportTraceIdCloudTrace
+	TestReportTraceIdGrpcTraceBin
+	TestTraceContextPropagationMatrixDefault
+	TestTraceContextPropagationMatrixCloudTraceFirst
+	TestTraceContextPropagationMatrixGrpcTraceBinFirst
+	TestTraceContextPropagationMatrixCloudVsGtbCloudFirst
+	TestTraceContextPropagationMatrixGtbVsCloudGtbFirst
+	TestTraceContextPropagationMatrixW3COnly
+	TestTraceContextPropagationMatrixCloudTraceOnly
+	TestTraceContextPropagationMatrixFullyDisabled
+	TestTraceContextPropagationMatrixOutgoingDisabled
+	TestTraceContextPropagationMatrixAllFormats
+	TestTraceContextEdgeAntiSpoofingActive
+	TestTraceContextEdgeAntiSpoofingDisabled
+	TestTraceContextEdgeAntiLeakCleanup
+	TestTraceContextEdgeMalformedCloudTrace
+	TestTraceContextEdgeMalformedGrpcTraceBin
+	TestTraceContextEdgeSamplingPreservation
+	TestAPIGWRouteMatching
+	TestAPIGWPathOverlap
+	TestAPIGWWildcardRouting
+	TestAPIGWAsymAuthn
+	TestAPIGWBackendAuthTokens
+	TestAPIGWBackendAuthCORS
+	TestAPIGWBackendAuthEdge
+	TestAPIGWGRPCWebCore
+	TestAPIGWGRPCWebCORS
+	TestAPIGWGRPCWebStream
+	TestAPIGWTranscodingCore
+	TestAPIGWTranscodingVerbs
+	TestAPIGWTranscodingOverlap
+	TestAPIGWTranscodingStream
+	TestAPIGWPathMutationTraversal
+	TestAPIGWPathMutationSlashes
+	TestAPIGWPathMutationMatrix
+	TestAPIGWPathMutationInjection
+	TestAPIGWDataplaneHeaders
+	TestAPIGWDataplaneQuery
+	TestAPIGWDataplanePayloads
+	TestAPIGWServiceControlCore
+	TestAPIGWServiceControlAPIKey
+	TestAPIGWServiceControlCORS
+	TestAPIGWServiceControlOverlap
+	TestAPIGWServiceControlAsym
+	TestAPIGWServiceControlShadow
+	TestAPIGWServiceControlBypass
+	TestAPIGWServiceControlNorm
 	// The number of total tests. has to be the last one.
 	maxTestNum
 )
@@ -232,17 +292,20 @@ func allocPortBase(testId uint16) uint16 {
 	// The maximum number of ports a single test can use
 	maxPortsPerTest := portNum + jwtPortNum
 
-	// Find a range of ports that is not taken
-	base := portBase + testId*maxPortsPerTest
-	for i := 0; i < 10; i++ {
-		if allPortFree(base, maxPortsPerTest) {
-			return base
+	// Find a range of ports that is not taken without overflowing uint16.
+	base := uint32(portBase) + uint32(testId)*uint32(maxPortsPerTest)
+	stride := uint32(maxTestNum) * uint32(maxPortsPerTest)
+	lastValid := base
+	for i := 0; i < 10 && base+uint32(maxPortsPerTest) <= math.MaxUint16; i++ {
+		lastValid = base
+		if allPortFree(uint16(base), maxPortsPerTest) {
+			return uint16(base)
 		}
-		base += maxTestNum * maxPortsPerTest
+		base += stride
 	}
 
 	glog.Warningf("test(%v) could not find free ports, continue the test...", testId)
-	return base
+	return uint16(lastValid)
 }
 
 func allPortFree(base uint16, ports uint16) bool {

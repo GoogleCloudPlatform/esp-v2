@@ -894,3 +894,140 @@ func VerifyServiceControlResp(desc string, wantScRequests []interface{}, scReque
 	}
 	return nil
 }
+
+// ServiceControlExpectation describes expected fields in Service Control v1
+// CheckRequest and ReportRequest payloads. OperationName is required and must
+// be non-empty. Other zero-valued fields are not checked unless
+// ExpectEmptyConsumerID is true, which asserts that ConsumerId is empty.
+type ServiceControlExpectation struct {
+	OperationName         string
+	ConsumerID            string
+	ExpectEmptyConsumerID bool
+	HTTPMethod            string
+	HTTPStatus            int
+	AuthHeader            string
+}
+
+func validateServiceControlExpectation(want ServiceControlExpectation) error {
+	if want.OperationName == "" {
+		return fmt.Errorf("ServiceControlExpectation.OperationName must be non-empty")
+	}
+	if want.ExpectEmptyConsumerID && want.ConsumerID != "" {
+		return fmt.Errorf("ServiceControlExpectation cannot set both ExpectEmptyConsumerID and ConsumerID (%q)", want.ConsumerID)
+	}
+	return nil
+}
+
+// VerifyCheckRequest validates a single Service Control CheckRequest against
+// want. OperationName must be non-empty.
+func VerifyCheckRequest(req *ServiceRequest, want ServiceControlExpectation) error {
+	if err := validateServiceControlExpectation(want); err != nil {
+		return err
+	}
+	if req == nil {
+		return fmt.Errorf("service control Check request is nil")
+	}
+	if req.ReqType != CheckRequest {
+		return fmt.Errorf("service control request type = %v, want CheckRequest (%v)", req.ReqType, CheckRequest)
+	}
+	if want.AuthHeader != "" {
+		if got := req.ReqHeader.Get("Authorization"); got != want.AuthHeader {
+			return fmt.Errorf("CheckRequest Authorization header = %q, want %q", got, want.AuthHeader)
+		}
+	}
+	checkReq, err := UnmarshalCheckRequest(req.ReqBody)
+	if err != nil {
+		return fmt.Errorf("unmarshaling CheckRequest: %v", err)
+	}
+	op := checkReq.GetOperation()
+	if op.GetOperationName() != want.OperationName {
+		return fmt.Errorf("CheckRequest OperationName = %q, want %q", op.GetOperationName(), want.OperationName)
+	}
+	if want.ExpectEmptyConsumerID && op.GetConsumerId() != "" {
+		return fmt.Errorf("CheckRequest ConsumerId = %q, want empty", op.GetConsumerId())
+	}
+	if want.ConsumerID != "" && op.GetConsumerId() != want.ConsumerID {
+		return fmt.Errorf("CheckRequest ConsumerId = %q, want %q", op.GetConsumerId(), want.ConsumerID)
+	}
+	return nil
+}
+
+// VerifyReportRequest validates a single Service Control ReportRequest against
+// want. OperationName must be non-empty. A single-request report may contain
+// either 1 primary operation or 2 operations when ESPv2 emits a matching
+// by_consumer companion operation (same OperationName and ConsumerId,
+// serviceruntime.googleapis.com/consumer_project label, and 0 log entries).
+func VerifyReportRequest(req *ServiceRequest, want ServiceControlExpectation) error {
+	if err := validateServiceControlExpectation(want); err != nil {
+		return err
+	}
+	if req == nil {
+		return fmt.Errorf("service control Report request is nil")
+	}
+	if req.ReqType != ReportRequest {
+		return fmt.Errorf("service control request type = %v, want ReportRequest (%v)", req.ReqType, ReportRequest)
+	}
+	if want.AuthHeader != "" {
+		if got := req.ReqHeader.Get("Authorization"); got != want.AuthHeader {
+			return fmt.Errorf("ReportRequest Authorization header = %q, want %q", got, want.AuthHeader)
+		}
+	}
+	reportReq, err := UnmarshalReportRequest(req.ReqBody)
+	if err != nil {
+		return fmt.Errorf("unmarshaling ReportRequest: %v", err)
+	}
+	ops := reportReq.GetOperations()
+	if len(ops) == 0 || len(ops) > 2 {
+		return fmt.Errorf("ReportRequest has %d operations, want 1 (or 2 with matching by_consumer operation)", len(ops))
+	}
+	op := ops[0]
+	if len(ops) == 2 {
+		primary, companion := ops[0], ops[1]
+		if len(primary.GetLogEntries()) == 0 && len(companion.GetLogEntries()) > 0 {
+			primary, companion = companion, primary
+		}
+		if len(companion.GetLogEntries()) != 0 ||
+			companion.GetLabels()["serviceruntime.googleapis.com/consumer_project"] == "" ||
+			companion.GetOperationName() != primary.GetOperationName() ||
+			companion.GetConsumerId() != primary.GetConsumerId() {
+			return fmt.Errorf("ReportRequest has 2 operations, but second operation (%q, consumer %q, log entries %d) is not a matching by_consumer companion for (%q, consumer %q)",
+				companion.GetOperationName(), companion.GetConsumerId(), len(companion.GetLogEntries()),
+				primary.GetOperationName(), primary.GetConsumerId())
+		}
+		op = primary
+	}
+	if op.GetOperationName() != want.OperationName {
+		return fmt.Errorf("ReportRequest OperationName = %q, want %q", op.GetOperationName(), want.OperationName)
+	}
+	if want.ExpectEmptyConsumerID && op.GetConsumerId() != "" {
+		return fmt.Errorf("ReportRequest ConsumerId = %q, want empty", op.GetConsumerId())
+	}
+	if want.ConsumerID != "" && op.GetConsumerId() != want.ConsumerID {
+		return fmt.Errorf("ReportRequest ConsumerId = %q, want %q", op.GetConsumerId(), want.ConsumerID)
+	}
+	if want.HTTPMethod != "" || want.HTTPStatus != 0 {
+		if len(op.GetLogEntries()) != 1 {
+			return fmt.Errorf("ReportRequest operation %q has %d log entries, want 1", op.GetOperationName(), len(op.GetLogEntries()))
+		}
+		httpReq := op.GetLogEntries()[0].GetHttpRequest()
+		if want.HTTPMethod != "" && httpReq.GetRequestMethod() != want.HTTPMethod {
+			return fmt.Errorf("ReportRequest HTTP method = %q, want %q", httpReq.GetRequestMethod(), want.HTTPMethod)
+		}
+		if want.HTTPStatus != 0 && int(httpReq.GetStatus()) != want.HTTPStatus {
+			return fmt.Errorf("ReportRequest HTTP status = %d, want %d", httpReq.GetStatus(), want.HTTPStatus)
+		}
+	}
+	return nil
+}
+
+// VerifyCheckAndReportRequests validates a 2-element slice containing a
+// CheckRequest followed by a ReportRequest against want.
+func VerifyCheckAndReportRequests(reqs []*ServiceRequest, want ServiceControlExpectation) error {
+	if len(reqs) != 2 {
+		return fmt.Errorf("service control request count = %d, want 2 (Check + Report)", len(reqs))
+	}
+	if err := VerifyCheckRequest(reqs[0], want); err != nil {
+		return err
+	}
+	return VerifyReportRequest(reqs[1], want)
+}

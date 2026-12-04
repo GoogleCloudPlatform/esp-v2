@@ -260,6 +260,26 @@ var makeGRPCCall = func(addr, method, token string, header http.Header) (string,
 	case "DeleteShelf":
 		req := &bspbv1.DeleteShelfRequest{}
 		respMsg, err = cli.DeleteShelf(ctx, req)
+	case "ListBooks":
+		req := &bspbv1.ListBooksRequest{
+			Shelf: 100,
+		}
+		respMsg, err = cli.ListBooks(ctx, req)
+	case "GetBook":
+		req := &bspbv1.GetBookRequest{
+			Shelf: 100,
+			Book:  1001,
+		}
+		respMsg, err = cli.GetBook(ctx, req)
+	case "CreateBookWithCustomVerb":
+		req := &bspbv1.CreateBookRequest{
+			Shelf: 200,
+			Book: &bspbv1.Book{
+				Id:    20051,
+				Title: "Custom Verb Book",
+			},
+		}
+		respMsg, err = cli.CreateBookWithCustomVerb(ctx, req)
 	case "ReturnBadStatus":
 		req := &bspbv1.Empty{}
 		respMsg, err = cli.ReturnBadStatus(ctx, req)
@@ -316,6 +336,13 @@ var MakeBookstoreV2GrpcCall = func(addr, method string, header http.Header) (str
 // MakeGRPCWebCall returns response in JSON and gRPC-Web trailer.
 // Add client.TestHeaderKey to header to force the backend to return a non-OK status.
 func MakeGRPCWebCall(addr, method, token string, header http.Header) (string, GRPCWebTrailer, error) {
+	respJSON, trailer, _, err := MakeGRPCWebCallWithHeaders(addr, method, token, header)
+	return respJSON, trailer, err
+}
+
+// MakeGRPCWebCallWithHeaders sends a gRPC-Web request and returns the decoded
+// JSON response, gRPC-Web trailer, and HTTP response headers.
+func MakeGRPCWebCallWithHeaders(addr, method, token string, header http.Header) (string, GRPCWebTrailer, http.Header, error) {
 	var reqMsg proto.Message
 	var respMsg proto.Message
 	serviceName := bookstoreService
@@ -347,19 +374,30 @@ func MakeGRPCWebCall(addr, method, token string, header http.Header) (string, GR
 	case "DeleteShelf":
 		reqMsg = &bspbv1.DeleteShelfRequest{}
 		respMsg = &bspbv1.Empty{}
+	case "ListBooks":
+		reqMsg = &bspbv1.ListBooksRequest{
+			Shelf: 100,
+		}
+		respMsg = &bspbv1.ListBooksResponse{}
+	case "GetBook":
+		reqMsg = &bspbv1.GetBookRequest{
+			Shelf: 100,
+			Book:  1001,
+		}
+		respMsg = &bspbv1.Book{}
 	default:
-		return "", nil, fmt.Errorf("unexpected method called")
+		return "", nil, nil, fmt.Errorf("unexpected method called")
 	}
 	body := EncodeGRPCWebRequestBody(reqMsg)
 
 	u, err := url.Parse("http://" + addr)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	u.Path = path.Join(u.Path, serviceName, method)
 	req, err := http.NewRequest("POST", u.String(), body)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", token))
@@ -369,13 +407,13 @@ func MakeGRPCWebCall(addr, method, token string, header http.Header) (string, GR
 	var client http.Client
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", nil, fmt.Errorf("request got an error: %v", err)
+		return "", nil, nil, fmt.Errorf("request got an error: %v", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		content, _ := ioutil.ReadAll(resp.Body)
-		return "", nil, fmt.Errorf("http response status is not 200 OK: %s, %s", resp.Status, utils.RpcStatusDeterministicJsonFormat(content))
+		return "", nil, resp.Header, fmt.Errorf("http response status is not 200 OK: %s, %s", resp.Status, utils.RpcStatusDeterministicJsonFormat(content))
 	}
 
 	bytesMsg, trailer, err := DecodeGRPCWebResponseBody(resp.Body)
@@ -389,26 +427,26 @@ func MakeGRPCWebCall(addr, method, token string, header http.Header) (string, GR
 			trailer["grpc-message"] = grpcMsg
 		}
 		if len(trailer) > 0 {
-			return "", trailer, nil
+			return "", trailer, resp.Header, nil
 		}
 	}
 
 	if err != nil {
-		return "", nil, fmt.Errorf("decode response body failed: %v", err)
+		return "", nil, resp.Header, fmt.Errorf("decode response body failed: %v", err)
 	}
 
 	err = proto.Unmarshal(bytesMsg, respMsg)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to unmarshal response message: %v", err)
+		return "", nil, resp.Header, fmt.Errorf("failed to unmarshal response message: %v", err)
 	}
 
 	var marshaler jsonpb.Marshaler
 	respJSON, err := marshaler.MarshalToString(respMsg)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to convert response message to JSON: %v", err)
+		return "", nil, resp.Header, fmt.Errorf("failed to convert response message to JSON: %v", err)
 	}
 
-	return respJSON, trailer, nil
+	return respJSON, trailer, resp.Header, nil
 }
 
 func MakeTokenInQueryCall(addr, httpMethod, method, token string) (string, error) {

@@ -15,8 +15,10 @@
 package env
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,6 +32,7 @@ import (
 	bookserver "github.com/GoogleCloudPlatform/esp-v2/tests/endpoints/bookstore_grpc/server"
 	annotationspb "google.golang.org/genproto/googleapis/api/annotations"
 	confpb "google.golang.org/genproto/googleapis/api/serviceconfig"
+	apipb "google.golang.org/genproto/protobuf/api"
 )
 
 const (
@@ -196,6 +199,16 @@ func (e *TestEnv) Ports() *platform.Ports {
 	return e.ports
 }
 
+// ListenerAddr returns the IPv6-safe host:port address of the proxy listener.
+func (e *TestEnv) ListenerAddr() string {
+	return net.JoinHostPort(platform.GetLoopbackAddress(), strconv.Itoa(int(e.ports.ListenerPort)))
+}
+
+// ListenerURL returns an HTTP URL for path targeting the proxy listener.
+func (e *TestEnv) ListenerURL(path string) string {
+	return "http://" + e.ListenerAddr() + path
+}
+
 // OverrideAuthentication overrides Service.Authentication.
 func (e *TestEnv) OverrideAuthentication(authentication *confpb.Authentication) {
 	e.fakeServiceConfig.Authentication = authentication
@@ -226,9 +239,34 @@ func (e *TestEnv) OverrideQuota(quota *confpb.Quota) {
 	e.fakeServiceConfig.Quota = quota
 }
 
-// AppendHttpRules appends Service.Http.Rules.
+// AppendHttpRules appends Service.Http.Rules, merging rules that share an
+// existing Selector into existing.AdditionalBindings (including both the
+// incoming rule's primary pattern and any AdditionalBindings) so
+// grpc_json_transcoder sees a single HttpRule per Selector.
 func (e *TestEnv) AppendHttpRules(rules []*annotationspb.HttpRule) {
-	e.fakeServiceConfig.Http.Rules = append(e.fakeServiceConfig.Http.Rules, rules...)
+	if e.fakeServiceConfig.Http == nil {
+		e.fakeServiceConfig.Http = &annotationspb.Http{}
+	}
+	for _, r := range rules {
+		merged := false
+		for _, existing := range e.fakeServiceConfig.Http.Rules {
+			if existing.GetSelector() == r.GetSelector() {
+				if r.GetPattern() != nil {
+					existing.AdditionalBindings = append(existing.AdditionalBindings, &annotationspb.HttpRule{
+						Pattern:      r.GetPattern(),
+						Body:         r.GetBody(),
+						ResponseBody: r.GetResponseBody(),
+					})
+				}
+				existing.AdditionalBindings = append(existing.AdditionalBindings, r.GetAdditionalBindings()...)
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			e.fakeServiceConfig.Http.Rules = append(e.fakeServiceConfig.Http.Rules, r)
+		}
+	}
 }
 
 // AppendBackendRules appends Service.Backend.Rules.
@@ -253,6 +291,44 @@ func (e *TestEnv) EnableScNetworkFailOpen() {
 // AppendUsageRules appends Service.Usage.Rules.
 func (e *TestEnv) AppendUsageRules(rules []*confpb.UsageRule) {
 	e.fakeServiceConfig.Usage.Rules = append(e.fakeServiceConfig.Usage.Rules, rules...)
+}
+
+// AppendAPIs appends apis to Service.Apis.
+func (e *TestEnv) AppendAPIs(apis []*apipb.Api) {
+	e.fakeServiceConfig.Apis = append(e.fakeServiceConfig.Apis, apis...)
+}
+
+// AppendAPIMethods appends methods to Service.Apis[0].Methods, skipping
+// duplicates by method name. It is a no-op if Service.Apis is empty.
+func (e *TestEnv) AppendAPIMethods(methods []*apipb.Method) {
+	if len(e.fakeServiceConfig.Apis) == 0 {
+		return
+	}
+	existing := make(map[string]bool, len(e.fakeServiceConfig.Apis[0].Methods))
+	for _, m := range e.fakeServiceConfig.Apis[0].Methods {
+		existing[m.GetName()] = true
+	}
+	for _, m := range methods {
+		if !existing[m.GetName()] {
+			e.fakeServiceConfig.Apis[0].Methods = append(e.fakeServiceConfig.Apis[0].Methods, m)
+			existing[m.GetName()] = true
+		}
+	}
+}
+
+// OverrideUsage overrides Service.Usage.
+func (e *TestEnv) OverrideUsage(usage *confpb.Usage) {
+	e.fakeServiceConfig.Usage = usage
+}
+
+// OverrideBackend overrides Service.Backend.
+func (e *TestEnv) OverrideBackend(backend *confpb.Backend) {
+	e.fakeServiceConfig.Backend = backend
+}
+
+// OverrideEndpoints overrides Service.Endpoints.
+func (e *TestEnv) OverrideEndpoints(endpoints []*confpb.Endpoint) {
+	e.fakeServiceConfig.Endpoints = endpoints
 }
 
 // SetAllowCors Sets AllowCors in API endpoint to true.
@@ -600,33 +676,37 @@ func (e *TestEnv) StopBackendServer() error {
 	return retErr
 }
 
-// TearDown shutdown the servers.
-func (e *TestEnv) TearDown(t *testing.T) {
+// TearDownErr shuts down all servers and mock HTTP listeners unconditionally
+// and returns any teardown invariant errors without calling t.Error or
+// glog.Fatalf.
+func (e *TestEnv) TearDownErr() error {
 	glog.Infof("start tearing down...")
 
+	var invariantErrs []error
+
 	// Run all health checks. If they fail, our test causes a server to crash.
-	// Fail the test.
 	if !e.skipHealthChecks {
 		if err := e.healthRegistry.RunAllHealthChecks(); err != nil {
-			t.Errorf("health check failure during teardown: %v", err)
+			invariantErrs = append(invariantErrs, fmt.Errorf("health check failure during teardown: %w", err))
 		}
 	}
 
 	// Verify invariants in statistics.
 	if e.StatsVerifier != nil {
 		if err := e.StatsVerifier.VerifyInvariants(); err != nil {
-			t.Errorf("Error verifying stats invariants: %v", err)
+			invariantErrs = append(invariantErrs, fmt.Errorf("error verifying stats invariants: %w", err))
 		}
 	}
 
 	// Verify invariants in tracing.
 	if e.FakeStackdriverServer != nil {
 		if err := e.FakeStackdriverServer.VerifyInvariants(); err != nil {
-			t.Errorf("Error verifying tracing invariants: %v", err)
+			invariantErrs = append(invariantErrs, fmt.Errorf("error verifying tracing invariants: %w", err))
 		}
 	}
 
-	// Tear down servers.
+	// Tear down child processes before closing mock HTTP servers so Envoy and
+	// ConfigManager do not hit closed listeners during shutdown.
 	if e.FakeJwtService != nil {
 		e.FakeJwtService.TearDown()
 	}
@@ -663,9 +743,67 @@ func (e *TestEnv) TearDown(t *testing.T) {
 		}
 	}
 
-	e.FakeStackdriverServer.StopAndWait()
+	if e.FakeStackdriverServer != nil {
+		e.FakeStackdriverServer.StopAndWait()
+	}
+
+	if e.MockMetadataServer != nil {
+		e.MockMetadataServer.Close()
+	}
+	if e.MockIamServer != nil {
+		e.MockIamServer.Close()
+	}
+	if e.MockServiceManagementServer != nil {
+		e.MockServiceManagementServer.Close()
+	}
+	if e.ServiceControlServer != nil {
+		e.ServiceControlServer.Close()
+	}
 
 	glog.Infof("finish tearing down...")
+
+	return errors.Join(invariantErrs...)
+}
+
+// TearDown shuts down the servers and verifies teardown invariants.
+// When t is nil (for example, in TestMain), all components are stopped before
+// failing fatally on any invariant violation. Prefer TearDownAll when tearing
+// down multiple shared environments so all siblings are cleaned up before
+// failing.
+func (e *TestEnv) TearDown(t *testing.T) {
+	if err := e.TearDownErr(); err != nil {
+		if t != nil {
+			t.Error(err)
+		} else {
+			glog.Fatalf("teardown failed: %v", err)
+		}
+	}
+}
+
+// TearDownAll tears down every non-nil TestEnv in envs before reporting any
+// accumulated invariant errors to t (or failing fatally via glog.Fatalf when t is
+// nil).
+func TearDownAll(t *testing.T, envs ...*TestEnv) {
+	if t != nil {
+		t.Helper()
+	}
+	var errs []error
+	for _, e := range envs {
+		if e == nil {
+			continue
+		}
+		if err := e.TearDownErr(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		err := errors.Join(errs...)
+		if t != nil {
+			t.Error(err)
+		} else {
+			glog.Fatalf("teardown failed: %v", err)
+		}
+	}
 }
 
 // Form the backend address.

@@ -15,6 +15,7 @@
 package components
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"time"
@@ -47,7 +48,7 @@ func (c *Cmd) StartAndWait() error {
 func (c *Cmd) StopAndWait() error {
 	glog.Infof("Stopping %v ...", c.name)
 
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() {
 		done <- c.Wait()
 	}()
@@ -61,8 +62,10 @@ func (c *Cmd) StopAndWait() error {
 	select {
 	case <-time.After(stopWaitTime):
 		glog.Infof("%s killed as timeout reached", c.name)
-		if err := c.Process.Kill(); err != nil {
-			return err
+		killErr := c.Process.Kill()
+		<-done
+		if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			return killErr
 		}
 	case err := <-done:
 		glog.Infof("Stopped %v\n", c.name)

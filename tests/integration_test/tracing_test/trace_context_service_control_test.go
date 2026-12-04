@@ -102,21 +102,21 @@ func TestTraceContextPropagationHeadersForScCheck(t *testing.T) {
 		},
 		{
 			desc:                 "Trace context is propagated even when sampling rate is 0.",
-			testId:               210,
+			testId:               platform.TestTraceContextPropagationScCheckZeroSample,
 			tracingSampleRate:    0,
 			incomingHeaders:      tpIncoming,
 			expectedScReqHeaders: tpExpected,
 		},
 		{
 			desc:                 "SC Check receives trace context propagation header when incoming is X-Cloud-Trace-Context.",
-			testId:               250,
+			testId:               platform.TestTraceContextPropagationScCheckCloudTrace,
 			tracingSampleRate:    1,
 			incomingHeaders:      ctIncoming,
 			expectedScReqHeaders: ctExpected,
 		},
 		{
 			desc:              "SC Check receives trace context propagation header when incoming is grpc-trace-bin.",
-			testId:            252,
+			testId:            platform.TestTraceContextPropagationScCheckGrpcTraceBin,
 			tracingSampleRate: 1,
 			confArgs: []string{
 				"--tracing_incoming_context=traceparent,x-cloud-trace-context,grpc-trace-bin",
@@ -230,21 +230,21 @@ func TestReportTraceId(t *testing.T) {
 		},
 		{
 			desc:              "Trace ID is in SC Report even when requests are not sampled.",
-			testId:            212,
+			testId:            platform.TestReportTraceIdZeroSample,
 			tracingSampleRate: 0,
 			incomingHeaders:   tpIncoming,
 			wantScRequests:    makeExpectedReport(traceparentTraceId),
 		},
 		{
 			desc:              "Trace ID from incoming X-Cloud-Trace-Context is placed in SC Report.",
-			testId:            254,
+			testId:            platform.TestReportTraceIdCloudTrace,
 			tracingSampleRate: 1,
 			incomingHeaders:   ctIncoming,
 			wantScRequests:    makeExpectedReport(ctTraceId),
 		},
 		{
 			desc:              "Trace ID from incoming grpc-trace-bin is placed in SC Report.",
-			testId:            256,
+			testId:            platform.TestReportTraceIdGrpcTraceBin,
 			tracingSampleRate: 1,
 			confArgs: []string{
 				"--tracing_incoming_context=traceparent,x-cloud-trace-context,grpc-trace-bin",

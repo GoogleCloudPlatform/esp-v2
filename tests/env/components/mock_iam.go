@@ -101,6 +101,13 @@ func (m *MockIamServer) GetURL() string {
 	return m.s.URL
 }
 
+// Close shuts down the underlying HTTP test server if started.
+func (m *MockIamServer) Close() {
+	if m.s != nil {
+		m.s.Close()
+	}
+}
+
 func (m *MockIamServer) GetRequestToken() (string, error) {
 	select {
 	case d := <-m.reqTokenCh:

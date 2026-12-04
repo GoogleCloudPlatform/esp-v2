@@ -123,3 +123,10 @@ func (m *MockServiceMrg) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (m *MockServiceMrg) SetRolloutId(newRolloutId string) {
 	m.rolloutId = newRolloutId
 }
+
+// Close shuts down the underlying HTTP test server if started.
+func (m *MockServiceMrg) Close() {
+	if m.s != nil {
+		m.s.Close()
+	}
+}

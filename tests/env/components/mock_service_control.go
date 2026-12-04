@@ -20,6 +20,7 @@ import (
 	"io/ioutil"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 const defaultTimeout = 2500 * time.Millisecond
 
 type serviceResponse struct {
+	mu             sync.RWMutex
 	reqType        utils.ServiceRequestType
 	respBody       []byte
 	respStatusCode int
@@ -43,6 +45,9 @@ type serviceResponse struct {
 type MockServiceCtrl struct {
 	s                  *httptest.Server
 	ch                 chan *utils.ServiceRequest
+	closed             chan struct{}
+	closeOnce          sync.Once
+	discardRequests    atomic.Bool
 	serverCerts        *tls.Certificate
 	url                string
 	count              *int32
@@ -66,13 +71,23 @@ func (h *serviceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	atomic.AddInt32(h.m.count, 1)
 	req.ReqBody, _ = ioutil.ReadAll(r.Body)
-	h.m.ch <- req
+	if !h.m.discardRequests.Load() {
+		select {
+		case h.m.ch <- req:
+		case <-h.m.closed:
+		}
+	}
 
-	if h.resp.respStatusCode != 0 {
-		w.WriteHeader(h.resp.respStatusCode)
+	h.resp.mu.RLock()
+	statusCode := h.resp.respStatusCode
+	respBody := h.resp.respBody
+	h.resp.mu.RUnlock()
+
+	if statusCode != 0 {
+		w.WriteHeader(statusCode)
 		return
 	}
-	_, _ = w.Write(h.resp.respBody)
+	_, _ = w.Write(respBody)
 }
 
 func setOKCheckResponse() []byte {
@@ -101,6 +116,7 @@ func setReportResponse(serviceRolloutId string) []byte {
 func NewMockServiceCtrl(serviceName, rolloutId string) *MockServiceCtrl {
 	m := &MockServiceCtrl{
 		ch:                 make(chan *utils.ServiceRequest, 100),
+		closed:             make(chan struct{}),
 		count:              new(int32),
 		serviceName:        serviceName,
 		getRequestsTimeout: defaultTimeout,
@@ -216,33 +232,52 @@ func (m *MockServiceCtrl) SetGetRequestsTimeout(timeout time.Duration) {
 // SetCheckResponse sets the response for the check of the service control.
 func (m *MockServiceCtrl) SetCheckResponse(checkResponse *scpb.CheckResponse) {
 	req_b, _ := proto.Marshal(checkResponse)
-	(m.checkHandler).(*serviceHandler).resp.respBody = req_b
+	resp := (m.checkHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respBody = req_b
+	resp.mu.Unlock()
 }
 
 // SetCheckResponseStatus sets the response status code for the check of the service control.
 func (m *MockServiceCtrl) SetCheckResponseStatus(status int) {
-	(m.checkHandler).(*serviceHandler).resp.respStatusCode = status
+	resp := (m.checkHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respStatusCode = status
+	resp.mu.Unlock()
 }
 
 // SetQuotaResponseStatus sets the response status code for the quota of the service control.
 func (m *MockServiceCtrl) SetQuotaResponseStatus(status int) {
-	(m.quotaHandler).(*serviceHandler).resp.respStatusCode = status
+	resp := (m.quotaHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respStatusCode = status
+	resp.mu.Unlock()
 }
 
-// SetCheckResponse sets the response for the check of the service control.
+// SetQuotaResponse sets the response for the quota check of the service control.
 func (m *MockServiceCtrl) SetQuotaResponse(quotaResponse *scpb.AllocateQuotaResponse) {
 	req_b, _ := proto.Marshal(quotaResponse)
-	(m.quotaHandler).(*serviceHandler).resp.respBody = req_b
+	resp := (m.quotaHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respBody = req_b
+	resp.mu.Unlock()
 }
 
 // SetReportResponseStatus sets the status of the report response of the service control.
 func (m *MockServiceCtrl) SetReportResponseStatus(statusCode int) {
-	(m.reportHandler).(*serviceHandler).resp.respStatusCode = statusCode
+	resp := (m.reportHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respStatusCode = statusCode
+	resp.mu.Unlock()
 }
 
-// SetReportResponseStatus sets the status of the report response of the service control.
+// SetRolloutIdConfigIdInReport sets the rollout ID in the report response of the service control.
 func (m *MockServiceCtrl) SetRolloutIdConfigIdInReport(newRolloutId string) {
-	(m.reportHandler).(*serviceHandler).resp.respBody = setReportResponse(newRolloutId)
+	body := setReportResponse(newRolloutId)
+	resp := (m.reportHandler).(*serviceHandler).resp
+	resp.mu.Lock()
+	resp.respBody = body
+	resp.mu.Unlock()
 }
 
 // GetRequests returns a slice of requests received.
@@ -313,4 +348,38 @@ func (m *MockServiceCtrl) VerifyRequestCount(wantRequestCount int) error {
 		return fmt.Errorf("expected service count request count: %v, got %v", wantRequestCount, m.GetRequestCount())
 	}
 	return nil
+}
+
+func (m *MockServiceCtrl) drainRequests() {
+	for {
+		select {
+		case <-m.ch:
+		default:
+			return
+		}
+	}
+}
+
+// SetDiscardRequests controls whether incoming Service Control requests are
+// discarded instead of buffered in the request channel. Shared test
+// environments that never inspect Service Control payloads should enable this
+// to prevent the channel buffer from filling under repeated test runs.
+func (m *MockServiceCtrl) SetDiscardRequests(discard bool) {
+	m.discardRequests.Store(discard)
+	if discard {
+		m.drainRequests()
+	}
+}
+
+// Close unblocks any waiting request handlers and shuts down the underlying
+// HTTP test server if started.
+func (m *MockServiceCtrl) Close() {
+	m.closeOnce.Do(func() {
+		if m.closed != nil {
+			close(m.closed)
+		}
+		if m.s != nil {
+			m.s.Close()
+		}
+	})
 }

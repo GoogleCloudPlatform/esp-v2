@@ -15,11 +15,16 @@
 package utils
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/ioutil"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -121,4 +126,208 @@ func CheckHeaderExist(headers http.Header, wantHeaderName string, valueChecker H
 		}
 	}
 	return false
+}
+
+// DoHTTP sends an HTTP request with a raw body and returns headers, status
+// code, and body without failing on non-200 status codes. Redirects are
+// followed using a default http.Client.
+func DoHTTP(ctx context.Context, targetURL, method, body string, headers map[string]string) (http.Header, int, string, error) {
+	return doHTTPWithClient(ctx, &http.Client{}, targetURL, method, body, headers)
+}
+
+// DoHTTPNoRedirect sends an HTTP request like DoHTTP, but returns redirect
+// responses (3xx) directly without following them.
+func DoHTTPNoRedirect(ctx context.Context, targetURL, method, body string, headers map[string]string) (http.Header, int, string, error) {
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return doHTTPWithClient(ctx, client, targetURL, method, body, headers)
+}
+
+func doHTTPWithClient(ctx context.Context, client *http.Client, targetURL, method, body string, headers map[string]string) (http.Header, int, string, error) {
+	var bodyReader io.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return resp.Header, resp.StatusCode, string(respBody), nil
+}
+
+// DoRawPathHTTP sends an HTTP request to hostPort using rawPathAndQuery
+// verbatim without client-side path cleaning, percent re-encoding, or redirect
+// following.
+func DoRawPathHTTP(ctx context.Context, hostPort, method, rawPathAndQuery, body string, headers map[string]string) (http.Header, int, string, error) {
+	if hasNonASCII(rawPathAndQuery) {
+		return doRawPathHTTPWire(ctx, hostPort, method, rawPathAndQuery, body, headers)
+	}
+	var bodyReader io.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+hostPort, bodyReader)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	if strings.HasPrefix(rawPathAndQuery, "//") {
+		rawPath, rawQuery, hasQuery := strings.Cut(rawPathAndQuery, "?")
+		if unescaped, err := url.PathUnescape(rawPath); err == nil {
+			req.URL.Path = unescaped
+			req.URL.RawPath = rawPath
+			req.URL.RawQuery = rawQuery
+			req.URL.ForceQuery = hasQuery && rawQuery == ""
+		}
+	} else {
+		req.URL.Opaque = rawPathAndQuery
+	}
+	// Fall back to writing the raw HTTP/1.1 request line over TCP whenever
+	// net/url cannot preserve rawPathAndQuery verbatim (for example,
+	// "//"-prefixed paths with malformed percent-encoding such as %ZZ).
+	if req.URL.RequestURI() != rawPathAndQuery {
+		return doRawPathHTTPWire(ctx, hostPort, method, rawPathAndQuery, body, headers)
+	}
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return resp.Header, resp.StatusCode, string(respBody), nil
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func doRawPathHTTPWire(ctx context.Context, hostPort, method, rawPathAndQuery, body string, headers map[string]string) (http.Header, int, string, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return nil, 0, "", err
+		}
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, rawPathAndQuery, hostPort)
+	hasContentLength := false
+	for k, v := range headers {
+		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Connection") {
+			continue
+		}
+		if strings.EqualFold(k, "Content-Length") {
+			hasContentLength = true
+		}
+		fmt.Fprintf(&sb, "%s: %s\r\n", k, v)
+	}
+	if body != "" && !hasContentLength {
+		fmt.Fprintf(&sb, "Content-Length: %d\r\n", len(body))
+	}
+	sb.WriteString("\r\n")
+	sb.WriteString(body)
+	if _, err := io.WriteString(conn, sb.String()); err != nil {
+		return nil, 0, "", err
+	}
+	dummyReq, err := http.NewRequest(method, "http://"+hostPort, nil)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), dummyReq)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	return resp.Header, resp.StatusCode, string(respBody), nil
+}
+
+// DoCORSPreflight sends an HTTP OPTIONS preflight request with CORS headers
+// and returns headers, status code, and body without following redirects.
+func DoCORSPreflight(ctx context.Context, targetURL, origin, requestMethod, requestHeaders string) (http.Header, int, string, error) {
+	headers := map[string]string{
+		"Origin":                        origin,
+		"Access-Control-Request-Method": requestMethod,
+	}
+	if requestHeaders != "" {
+		headers["Access-Control-Request-Headers"] = requestHeaders
+	}
+	return DoHTTPNoRedirect(ctx, targetURL, http.MethodOptions, "", headers)
+}
+
+// SendRawTCP writes rawRequest over a raw TCP connection to addr with timeout
+// and returns the full response read until EOF.
+func SendRawTCP(ctx context.Context, addr, rawRequest string, timeout time.Duration) (string, error) {
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return "", err
+	}
+	if _, err := conn.Write([]byte(rawRequest)); err != nil {
+		return "", err
+	}
+	resp, err := io.ReadAll(conn)
+	if err != nil {
+		return "", err
+	}
+	return string(resp), nil
+}
+
+// SendRawTCPStatusLine writes rawRequest over a raw TCP connection to addr
+// with timeout and returns only the first HTTP status line.
+func SendRawTCPStatusLine(ctx context.Context, addr, rawRequest string, timeout time.Duration) (string, error) {
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return "", err
+	}
+	if _, err := conn.Write([]byte(rawRequest)); err != nil {
+		return "", err
+	}
+	return bufio.NewReader(conn).ReadString('\n')
 }
