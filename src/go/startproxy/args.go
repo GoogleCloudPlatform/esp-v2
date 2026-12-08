@@ -25,10 +25,15 @@ type proxyArgs struct {
 	StatusPort                                    int
 	SslServerCertPath                             *string
 	SslServerCipherSuites                         *string
+	SslServerEcdhCurves                           *string
 	SslServerRootCertPath                         *string
 	SslBackendClientCertPath                      *string
 	SslBackendClientRootCertsFile                 *string
 	SslBackendClientCipherSuites                  *string
+	SslBackendClientMaximumProtocol               *string
+	SslBackendClientEcdhCurves                    *string
+	SslSidestreamClientMaximumProtocol            *string
+	SslSidestreamClientEcdhCurves                 *string
 	SslMinimumProtocol                            *string
 	SslMaximumProtocol                            *string
 	EnableStrictTransportSecurity                 bool

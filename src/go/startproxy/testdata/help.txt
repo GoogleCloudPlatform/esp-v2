@@ -4,10 +4,15 @@ usage: startproxy [-h] [-s SERVICE] [-v VERSION]
                   [--listener_port LISTENER_PORT] [-N STATUS_PORT]
                   [--ssl_server_cert_path SSL_SERVER_CERT_PATH]
                   [--ssl_server_cipher_suites SSL_SERVER_CIPHER_SUITES]
+                  [--ssl_server_ecdh_curves SSL_SERVER_ECDH_CURVES]
                   [--ssl_server_root_cert_path SSL_SERVER_ROOT_CERT_PATH]
                   [--ssl_backend_client_cert_path SSL_BACKEND_CLIENT_CERT_PATH]
                   [--ssl_backend_client_root_certs_file SSL_BACKEND_CLIENT_ROOT_CERTS_FILE]
                   [--ssl_backend_client_cipher_suites SSL_BACKEND_CLIENT_CIPHER_SUITES]
+                  [--ssl_backend_client_maximum_protocol {TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}]
+                  [--ssl_backend_client_ecdh_curves SSL_BACKEND_CLIENT_ECDH_CURVES]
+                  [--ssl_sidestream_client_maximum_protocol {TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}]
+                  [--ssl_sidestream_client_ecdh_curves SSL_SIDESTREAM_CLIENT_ECDH_CURVES]
                   [--ssl_minimum_protocol {TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}]
                   [--ssl_maximum_protocol {TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}]
                   [--enable_strict_transport_security]
@@ -173,6 +178,11 @@ options:
                         comma-separated list. Please refer to https://www.envo
                         yproxy.io/docs/envoy/latest/api-
                         v2/api/v2/auth/common.proto#auth-tlsparameters
+  --ssl_server_ecdh_curves SSL_SERVER_ECDH_CURVES
+                        Key exchange groups (ECDH curves) for downstream
+                        connections as a comma-separated list in preference
+                        order, for example X25519MLKEM768,X25519,P-256. If not
+                        set, Envoy's default is used.
   --ssl_server_root_cert_path SSL_SERVER_ROOT_CERT_PATH
                         The file path of root certificates that ESPv2 uses to
                         verify downstream client certificate. If not
@@ -198,6 +208,23 @@ options:
                         separated list. Please refer to https://www.envoyproxy
                         .io/docs/envoy/latest/api-
                         v2/api/v2/auth/common.proto#auth-tlsparameters
+  --ssl_backend_client_maximum_protocol {TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}
+                        Maximum TLS protocol version for connections to HTTPS
+                        backends. If not set, Envoy's default is used.
+  --ssl_backend_client_ecdh_curves SSL_BACKEND_CLIENT_ECDH_CURVES
+                        Key exchange groups (ECDH curves) for connections to
+                        HTTPS backends as a comma-separated list in preference
+                        order. If not set, Envoy's default is used.
+  --ssl_sidestream_client_maximum_protocol {TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}
+                        Maximum TLS protocol version for connections to
+                        external services other than the backend, such as
+                        Service Control and token and JWKS servers. If not
+                        set, Envoy's default is used.
+  --ssl_sidestream_client_ecdh_curves SSL_SIDESTREAM_CLIENT_ECDH_CURVES
+                        Key exchange groups (ECDH curves) for connections to
+                        external services other than the backend, as a comma-
+                        separated list in preference order. If not set,
+                        Envoy's default is used.
   --ssl_minimum_protocol {TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}
                         Minimum TLS protocol version for client side
                         connection. Please refer to https://www.envoyproxy.io/
