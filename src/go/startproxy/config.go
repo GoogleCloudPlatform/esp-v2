@@ -336,6 +336,21 @@ func (l *launcher) genProxyConfig(args *proxyArgs) ([]string, error) {
 	if args.SslBackendClientCipherSuites != nil && *args.SslBackendClientCipherSuites != "" {
 		proxyConf = append(proxyConf, "--ssl_backend_client_cipher_suites", *args.SslBackendClientCipherSuites)
 	}
+	if args.SslServerEcdhCurves != nil && *args.SslServerEcdhCurves != "" {
+		proxyConf = append(proxyConf, "--ssl_server_ecdh_curves", *args.SslServerEcdhCurves)
+	}
+	if args.SslBackendClientMaximumProtocol != nil && *args.SslBackendClientMaximumProtocol != "" {
+		proxyConf = append(proxyConf, "--ssl_backend_client_maximum_protocol", *args.SslBackendClientMaximumProtocol)
+	}
+	if args.SslBackendClientEcdhCurves != nil && *args.SslBackendClientEcdhCurves != "" {
+		proxyConf = append(proxyConf, "--ssl_backend_client_ecdh_curves", *args.SslBackendClientEcdhCurves)
+	}
+	if args.SslSidestreamClientMaximumProtocol != nil && *args.SslSidestreamClientMaximumProtocol != "" {
+		proxyConf = append(proxyConf, "--ssl_sidestream_client_maximum_protocol", *args.SslSidestreamClientMaximumProtocol)
+	}
+	if args.SslSidestreamClientEcdhCurves != nil && *args.SslSidestreamClientEcdhCurves != "" {
+		proxyConf = append(proxyConf, "--ssl_sidestream_client_ecdh_curves", *args.SslSidestreamClientEcdhCurves)
+	}
 
 	if args.TLSMutualAuth {
 		proxyConf = append(proxyConf, "--ssl_backend_client_cert_path", "/etc/nginx/ssl")

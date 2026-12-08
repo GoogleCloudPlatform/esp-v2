@@ -132,6 +132,14 @@ func flagDefs(a *proxyArgs) []*flagDef {
 				"https://www.envoyproxy.io/docs/envoy/latest/api-v2/api/v2/auth/common.proto#auth-tlsparameters",
 		},
 		{
+			names:   []string{"--ssl_server_ecdh_curves"},
+			value:   optStringValue{&a.SslServerEcdhCurves},
+			metavar: "SSL_SERVER_ECDH_CURVES",
+			help: "Key exchange groups (ECDH curves) for downstream connections as " +
+				"a comma-separated list in preference order, for example " +
+				"X25519MLKEM768,X25519,P-256. If not set, Envoy's default is used.",
+		},
+		{
 			names:   []string{"--ssl_server_root_cert_path"},
 			value:   optStringValue{&a.SslServerRootCertPath},
 			metavar: "SSL_SERVER_ROOT_CERT_PATH",
@@ -166,6 +174,39 @@ func flagDefs(a *proxyArgs) []*flagDef {
 			help: "Cipher suites to use for HTTPS backends as a comma-separated list. " +
 				"Please refer to " +
 				"https://www.envoyproxy.io/docs/envoy/latest/api-v2/api/v2/auth/common.proto#auth-tlsparameters",
+		},
+		{
+			names:   []string{"--ssl_backend_client_maximum_protocol"},
+			value:   optStringValue{&a.SslBackendClientMaximumProtocol},
+			metavar: "{TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}",
+			choices: []string{"TLSv1.0", "TLSv1.1", "TLSv1.2", "TLSv1.3"},
+			help: "Maximum TLS protocol version for connections to HTTPS " +
+				"backends. If not set, Envoy's default is used.",
+		},
+		{
+			names:   []string{"--ssl_backend_client_ecdh_curves"},
+			value:   optStringValue{&a.SslBackendClientEcdhCurves},
+			metavar: "SSL_BACKEND_CLIENT_ECDH_CURVES",
+			help: "Key exchange groups (ECDH curves) for connections to HTTPS " +
+				"backends as a comma-separated list in preference order. If not " +
+				"set, Envoy's default is used.",
+		},
+		{
+			names:   []string{"--ssl_sidestream_client_maximum_protocol"},
+			value:   optStringValue{&a.SslSidestreamClientMaximumProtocol},
+			metavar: "{TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3}",
+			choices: []string{"TLSv1.0", "TLSv1.1", "TLSv1.2", "TLSv1.3"},
+			help: "Maximum TLS protocol version for connections to external " +
+				"services other than the backend, such as Service Control and " +
+				"token and JWKS servers. If not set, Envoy's default is used.",
+		},
+		{
+			names:   []string{"--ssl_sidestream_client_ecdh_curves"},
+			value:   optStringValue{&a.SslSidestreamClientEcdhCurves},
+			metavar: "SSL_SIDESTREAM_CLIENT_ECDH_CURVES",
+			help: "Key exchange groups (ECDH curves) for connections to external " +
+				"services other than the backend, as a comma-separated list in " +
+				"preference order. If not set, Envoy's default is used.",
 		},
 		{
 			names:   []string{"--ssl_minimum_protocol"},

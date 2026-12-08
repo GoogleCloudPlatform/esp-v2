@@ -165,6 +165,10 @@ func TestGenProxyConfig(t *testing.T) {
 			want:  []string{"bin/configmanager", "--logtostderr", "--rollout_strategy", "managed", "--backend_address", "http://127.0.0.1:8082", "--v", "0", "--listener_port", "8080", "--ssl_server_cipher_suites", "AES128-SHA,AES256-GCM-SHA384", "--ssl_backend_client_cipher_suites", "AES256-SHA", "--service_control_enable_api_key_uid_reporting", "--disable_tracing"},
 		},
 		{
+			flags: []string{"-R=managed", "--listener_port=8080", "--disable_tracing", "--ssl_server_ecdh_curves=X25519MLKEM768,X25519", "--ssl_backend_client_maximum_protocol=TLSv1.3", "--ssl_backend_client_ecdh_curves=X25519,P-256", "--ssl_sidestream_client_maximum_protocol=TLSv1.2", "--ssl_sidestream_client_ecdh_curves=P-256"},
+			want:  []string{"bin/configmanager", "--logtostderr", "--rollout_strategy", "managed", "--backend_address", "http://127.0.0.1:8082", "--v", "0", "--listener_port", "8080", "--ssl_server_ecdh_curves", "X25519MLKEM768,X25519", "--ssl_backend_client_maximum_protocol", "TLSv1.3", "--ssl_backend_client_ecdh_curves", "X25519,P-256", "--ssl_sidestream_client_maximum_protocol", "TLSv1.2", "--ssl_sidestream_client_ecdh_curves", "P-256", "--service_control_enable_api_key_uid_reporting", "--disable_tracing"},
+		},
+		{
 			flags: []string{"-R=managed", "--listener_port=8080", "--disable_tracing", "--ssl_protocols=TLSv1.3", "--ssl_protocols=TLSv1.2"},
 			want:  []string{"bin/configmanager", "--logtostderr", "--rollout_strategy", "managed", "--backend_address", "http://127.0.0.1:8082", "--v", "0", "--listener_port", "8080", "--ssl_minimum_protocol", "TLSv1.2", "--ssl_maximum_protocol", "TLSv1.3", "--service_control_enable_api_key_uid_reporting", "--disable_tracing"},
 		},
@@ -405,6 +409,7 @@ func TestGenProxyConfigError(t *testing.T) {
 		{flags: []string{"--version=2019-11-09r0", "--ssl_client_cert_path=/etc/endpoint/ssl", "--tls_mutual_auth"}, wantErr: "Flag --tls_mutual_auth is going to be deprecated, please use --ssl_backend_client_cert_path only."},
 		{flags: []string{"--version=2019-11-09r0", "--ssl_protocols=TLSv1.3", "--ssl_minimum_protocol=TLSv1.1"}, wantErr: "Flag --ssl_protocols is going to be deprecated, please use --ssl_minimum_protocol and --ssl_maximum_protocol."},
 		{flags: []string{"--version=2019-11-09r0", "--ssl_minimum_protocol=TLSv11"}, wantErr: "argument --ssl_minimum_protocol: invalid choice: 'TLSv11' (choose from 'TLSv1.0', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3')"},
+		{flags: []string{"--version=2019-11-09r0", "--ssl_backend_client_maximum_protocol=TLSv1.4"}, wantErr: "argument --ssl_backend_client_maximum_protocol: invalid choice: 'TLSv1.4' (choose from 'TLSv1.0', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3')"},
 		{flags: []string{"--version=2019-11-09r0", "--transcoding_ignore_query_parameters=foo,bar", "--transcoding_ignore_unknown_query_parameters"}, wantErr: "Flag --transcoding_ignore_query_parameters cannot be used together with --transcoding_ignore_unknown_query_parameters."},
 		{flags: []string{"--version=2019-11-09r0", "--dns=127.0.0.1", "--dns_resolver_address=127.0.0.1"}, wantErr: "Flag --dns_resolver_addresses cannot be used together with --dns."},
 		{flags: []string{"--version=2019-11-09r0", "--ssl_client_cert_path=/tmp", "--ssl_backend_client_cert_path=/tmp"}, wantErr: "Flag --ssl_client_cert_path is renamed to --ssl_backend_client_cert_path, only use the latter flag."},
