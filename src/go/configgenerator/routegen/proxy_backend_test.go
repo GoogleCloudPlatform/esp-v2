@@ -145,7 +145,7 @@ func TestNewBackendRouteGenFromOPConfig(t *testing.T) {
       },
       "match":{
         "safeRegex":{
-          "regex":"^/v1/[^\\/]+/test/.*\\/?$"
+          "regex":"^/v1/[^\\/]+/test(?:/.*)?$"
         }
       },
       "name":"endpoints.examples.bookstore.Bookstore.Foo",
@@ -215,7 +215,7 @@ func TestNewBackendRouteGenFromOPConfig(t *testing.T) {
       },
       "match":{
         "safeRegex":{
-          "regex":"^/v1/[^\\/:]+/test/[^:]*\\/?$"
+          "regex":"^/v1/[^\\/:]+/test(?:/[^:]*)?$"
         }
       },
       "name":"endpoints.examples.bookstore.Bookstore.Foo",
@@ -888,7 +888,7 @@ func TestNewBackendRouteGenFromOPConfig(t *testing.T) {
           }
         ],
         "safeRegex":{
-          "regex":"^/foo/.*\\/?:verb$"
+          "regex":"^/foo(?:/.*)?:verb$"
         }
       },
       "name":"endpoints.examples.bookstore.Bookstore.Bar",
@@ -916,7 +916,7 @@ func TestNewBackendRouteGenFromOPConfig(t *testing.T) {
           }
         ],
         "safeRegex":{
-          "regex":"^/foo/.*\\/?$"
+          "regex":"^/foo(?:/.*)?$"
         }
       },
       "name":"endpoints.examples.bookstore.Bookstore.Foo",
@@ -1121,7 +1121,7 @@ func TestNewBackendRouteGenFromOPConfig(t *testing.T) {
       },
       "match":{
         "safeRegex":{
-          "regex":"^/v1/[^\\/]+/test/.*\\/?$"
+          "regex":"^/v1/[^\\/]+/test(?:/.*)?$"
         }
       },
       "name":"endpoints.examples.bookstore.Bookstore.Foo",

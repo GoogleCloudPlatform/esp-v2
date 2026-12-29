@@ -153,7 +153,17 @@ func (u *UriTemplate) IsExactMatch() bool {
 // Generate regular expression of the current uri template.
 func (u *UriTemplate) Regex(disallowColonInWildcardPathSegment bool) string {
 	regex := bytes.Buffer{}
-	for _, segment := range u.Segments {
+	hasOptionalTrailingDoubleWildcard := false
+	for i, segment := range u.Segments {
+		if segment == DoubleWildCardKey && i > 0 && i == len(u.Segments)-1 {
+			// Trailing `**` matches zero or more segments, so keep the preceding
+			// slash optional with the wildcard (which already allows a trailing slash).
+			regex.WriteString("(?:/")
+			regex.WriteString(DoubleWildcardReplacementRegex(disallowColonInWildcardPathSegment))
+			regex.WriteString(")?")
+			hasOptionalTrailingDoubleWildcard = true
+			continue
+		}
 		regex.WriteByte('/')
 		switch segment {
 		case SingleWildCardKey:
@@ -167,7 +177,9 @@ func (u *UriTemplate) Regex(disallowColonInWildcardPathSegment bool) string {
 			regex.WriteString(escapedSegment)
 		}
 	}
-	regex.WriteString(optionalTrailingSlashRegex)
+	if !hasOptionalTrailingDoubleWildcard {
+		regex.WriteString(optionalTrailingSlashRegex)
+	}
 
 	if u.Verb != "" {
 		regex.WriteString(":" + u.Verb)

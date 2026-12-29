@@ -675,7 +675,7 @@ func TestMakeRouteConfig(t *testing.T) {
           },
           "match": {
             "safeRegex": {
-              "regex": "^/v1/[^\\/]+/test/.*\\/?$"
+              "regex": "^/v1/[^\\/]+/test(?:/.*)?$"
             }
           },
           "name": "endpoints.examples.bookstore.Bookstore.Foo",
@@ -767,7 +767,7 @@ func TestMakeRouteConfig(t *testing.T) {
           },
           "match": {
             "safeRegex": {
-              "regex": "^/v1/[^\\/:]+/test/[^:]*\\/?$"
+              "regex": "^/v1/[^\\/:]+/test(?:/[^:]*)?$"
             }
           },
           "name": "endpoints.examples.bookstore.Bookstore.Foo",
@@ -2518,7 +2518,7 @@ func TestMakeRouteConfig(t *testing.T) {
               }
             ],
             "safeRegex": {
-              "regex": "^/foo/.*\\/?:verb$"
+              "regex": "^/foo(?:/.*)?:verb$"
             }
           },
           "name": "endpoints.examples.bookstore.Bookstore.Bar",
@@ -2552,7 +2552,7 @@ func TestMakeRouteConfig(t *testing.T) {
               }
             ],
             "safeRegex": {
-              "regex": "^/foo/.*\\/?$"
+              "regex": "^/foo(?:/.*)?$"
             }
           },
           "name": "endpoints.examples.bookstore.Bookstore.Foo",
@@ -2662,7 +2662,7 @@ func TestMakeRouteConfig(t *testing.T) {
           },
           "match": {
             "safeRegex": {
-              "regex": "^/foo/.*\\/?:verb$"
+              "regex": "^/foo(?:/.*)?:verb$"
             }
           }
         },
@@ -2678,7 +2678,7 @@ func TestMakeRouteConfig(t *testing.T) {
           },
           "match": {
             "safeRegex": {
-              "regex": "^/foo/.*\\/?$"
+              "regex": "^/foo(?:/.*)?$"
             }
           }
         },
