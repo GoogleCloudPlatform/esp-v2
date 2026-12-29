@@ -357,7 +357,7 @@ func TestNewDenyInvalidMethodRouteGenFromOPConfig(t *testing.T) {
       },
       "match":{
         "safeRegex":{
-          "regex":"^/foo/.*\\/?:verb$"
+          "regex":"^/foo(?:/.*)?:verb$"
         }
       }
     },
@@ -373,7 +373,7 @@ func TestNewDenyInvalidMethodRouteGenFromOPConfig(t *testing.T) {
       },
       "match":{
         "safeRegex":{
-          "regex":"^/foo/.*\\/?$"
+          "regex":"^/foo(?:/.*)?$"
         }
       }
     },

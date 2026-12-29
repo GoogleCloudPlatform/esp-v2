@@ -15,6 +15,7 @@
 package httppattern
 
 import (
+	"regexp"
 	"testing"
 )
 
@@ -262,22 +263,22 @@ func TestUriTemplateRegex(t *testing.T) {
 		{
 			desc:        "Path param with wildcard segments",
 			uri:         "/test/*/test/**",
-			wantMatcher: `^/test/[^\/]+/test/.*\/?$`,
+			wantMatcher: `^/test/[^\/]+/test(?:/.*)?$`,
 		},
 		{
 			desc:        "Path param with wildcard segments and verb",
 			uri:         "/test/*/test/**:upload",
-			wantMatcher: `^/test/[^\/]+/test/.*\/?:upload$`,
+			wantMatcher: `^/test/[^\/]+/test(?:/.*)?:upload$`,
 		},
 		{
 			desc:        "Path param with wildcard in segment binding",
 			uri:         "/test/{x=*}/test/{y=**}",
-			wantMatcher: `^/test/[^\/]+/test/.*\/?$`,
+			wantMatcher: `^/test/[^\/]+/test(?:/.*)?$`,
 		},
 		{
 			desc:        "Path param with mixed wildcards",
 			uri:         "/test/{name=*}/test/**",
-			wantMatcher: `^/test/[^\/]+/test/.*\/?$`,
+			wantMatcher: `^/test/[^\/]+/test(?:/.*)?$`,
 		},
 		{
 			desc:        "Path params with full segment binding",
@@ -287,13 +288,39 @@ func TestUriTemplateRegex(t *testing.T) {
 		{
 			desc:        "Path params with multiple field path segment bindings",
 			uri:         "/v1/{test=a/b/*}/route/{resource_id=shelves/*/books/**}:upload",
-			wantMatcher: `^/v1/a/b/[^\/]+/route/shelves/[^\/]+/books/.*\/?:upload$`,
+			wantMatcher: `^/v1/a/b/[^\/]+/route/shelves/[^\/]+/books(?:/.*)?:upload$`,
 		},
 		{
 			desc:                   "Path params with multiple field path segment bindings(disallowing colon in wildcard)",
 			uri:                    "/v1/{test=a/b/*}/route/{resource_id=shelves/*/books/**}:upload",
 			includeColonInWildcard: true,
-			wantMatcher:            `^/v1/a/b/[^\/:]+/route/shelves/[^\/:]+/books/[^:]*\/?:upload$`,
+			wantMatcher:            `^/v1/a/b/[^\/:]+/route/shelves/[^\/:]+/books(?:/[^:]*)?:upload$`,
+		},
+		{
+			desc:        "Trailing double wildcard in variable binding",
+			uri:         "/v1/{name=admin/**}",
+			wantMatcher: `^/v1/admin(?:/.*)?$`,
+		},
+		{
+			desc:                   "Trailing double wildcard in variable binding(disallowing colon in wildcard)",
+			uri:                    "/v1/{name=admin/**}",
+			includeColonInWildcard: true,
+			wantMatcher:            `^/v1/admin(?:/[^:]*)?$`,
+		},
+		{
+			desc:        "Root double wildcard keeps leading slash",
+			uri:         "/**",
+			wantMatcher: `^/.*\/?$`,
+		},
+		{
+			desc:        "Root double wildcard with verb keeps leading slash",
+			uri:         "/**:upload",
+			wantMatcher: `^/.*\/?:upload$`,
+		},
+		{
+			desc:        "Non-trailing double wildcard keeps slash requirement",
+			uri:         "/foo/**/bar",
+			wantMatcher: `^/foo/.*/bar\/?$`,
 		},
 		{
 			desc:        "Paths with special characters are escaped",
@@ -311,6 +338,81 @@ func TestUriTemplateRegex(t *testing.T) {
 
 			if got := uriTemplate.Regex(tc.includeColonInWildcard); tc.wantMatcher != got {
 				t.Errorf("Test (%v): \n got %v \nwant %v", tc.desc, got, tc.wantMatcher)
+			}
+		})
+	}
+}
+
+func TestUriTemplateRegexDoubleWildcardMatching(t *testing.T) {
+	testCases := []struct {
+		desc          string
+		uri           string
+		disallowColon bool
+		wantMatch     []string
+		wantNoMatch   []string
+	}{
+		{
+			desc:        "trailing double wildcard matches bare prefix",
+			uri:         "/v1/{name=admin/**}",
+			wantMatch:   []string{"/v1/admin", "/v1/admin/", "/v1/admin/x", "/v1/admin/x/y", "/v1/admin/x:verb"},
+			wantNoMatch: []string{"/v1/admi", "/v1/adminx", "/v1/admin:verb", "/v1"},
+		},
+		{
+			desc:          "trailing double wildcard disallowing colon matches bare prefix",
+			uri:           "/v1/{name=admin/**}",
+			disallowColon: true,
+			wantMatch:     []string{"/v1/admin", "/v1/admin/", "/v1/admin/x", "/v1/admin/x/y/"},
+			wantNoMatch:   []string{"/v1/admi", "/v1/adminx", "/v1/admin:verb", "/v1/admin/x:verb"},
+		},
+		{
+			desc:        "trailing double wildcard with verb",
+			uri:         "/v1/admin/**:upload",
+			wantMatch:   []string{"/v1/admin:upload", "/v1/admin/:upload", "/v1/admin/x:upload", "/v1/admin/x/:upload"},
+			wantNoMatch: []string{"/v1/admin", "/v1/adminx:upload", "/v1/admin:other"},
+		},
+		{
+			desc:          "trailing double wildcard with verb disallowing colon",
+			uri:           "/v1/admin/**:upload",
+			disallowColon: true,
+			wantMatch:     []string{"/v1/admin:upload", "/v1/admin/:upload", "/v1/admin/x:upload", "/v1/admin/x/:upload"},
+			wantNoMatch:   []string{"/v1/admin", "/v1/adminx:upload", "/v1/admin/x:y:upload"},
+		},
+		{
+			desc:        "root double wildcard",
+			uri:         "/**",
+			wantMatch:   []string{"/", "//", "/a", "/a/b"},
+			wantNoMatch: []string{""},
+		},
+		{
+			desc:        "root double wildcard with verb",
+			uri:         "/**:upload",
+			wantMatch:   []string{"/:upload", "/a:upload"},
+			wantNoMatch: []string{":upload", "/"},
+		},
+		{
+			desc:        "non-trailing double wildcard does not collapse slash",
+			uri:         "/foo/**/bar",
+			wantMatch:   []string{"/foo/x/bar", "/foo/x/y/bar"},
+			wantNoMatch: []string{"/foo/bar"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			uriTemplate, err := ParseUriTemplate(tc.uri)
+			if err != nil {
+				t.Fatalf("ParseUriTemplate(%q) failed: %v", tc.uri, err)
+			}
+			re := regexp.MustCompile(uriTemplate.Regex(tc.disallowColon))
+			for _, path := range tc.wantMatch {
+				if !re.MatchString(path) {
+					t.Errorf("template %q regex %q did not match %q", tc.uri, re.String(), path)
+				}
+			}
+			for _, path := range tc.wantNoMatch {
+				if re.MatchString(path) {
+					t.Errorf("template %q regex %q unexpectedly matched %q", tc.uri, re.String(), path)
+				}
 			}
 		})
 	}

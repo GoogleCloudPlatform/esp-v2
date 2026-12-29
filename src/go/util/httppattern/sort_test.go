@@ -356,3 +356,114 @@ func TestSortVerbNotShadowedByWildcard(t *testing.T) {
 		})
 	}
 }
+
+func TestSortTrailingDoubleWildcardPrecedence(t *testing.T) {
+	testCases := []struct {
+		desc         string
+		httpPatterns []string
+		probes       map[string]string
+	}{
+		{
+			desc: "literal prefix with double wildcard beats single wildcard on bare prefix",
+			httpPatterns: []string{
+				"GET /v1/{name}",
+				"GET /v1/{name=admin/**}",
+			},
+			probes: map[string]string{
+				"/v1/admin":   "GET /v1/{name=admin/**}",
+				"/v1/admin/x": "GET /v1/{name=admin/**}",
+				"/v1/adminx":  "GET /v1/{name=*}",
+				"/v1/other":   "GET /v1/{name=*}",
+			},
+		},
+		{
+			desc: "nested wildcard and double wildcard binding beat single wildcard",
+			httpPatterns: []string{
+				"GET /v1/{kind}/{name}",
+				"GET /v1/{kind}/admin/{name=**}",
+			},
+			probes: map[string]string{
+				"/v1/a/admin":   "GET /v1/{kind=*}/admin/{name=**}",
+				"/v1/a/admin/x": "GET /v1/{kind=*}/admin/{name=**}",
+				"/v1/a/other":   "GET /v1/{kind=*}/{name=*}",
+			},
+		},
+		{
+			desc: "specific double wildcard beats broader double wildcard",
+			httpPatterns: []string{
+				"GET /v1/{name=**}",
+				"GET /v1/{name=admin/**}",
+			},
+			probes: map[string]string{
+				"/v1/admin":   "GET /v1/{name=admin/**}",
+				"/v1/admin/x": "GET /v1/{name=admin/**}",
+				"/v1":         "GET /v1/{name=**}",
+				"/v1/other":   "GET /v1/{name=**}",
+			},
+		},
+		{
+			desc: "exact literal route beats trailing double wildcard on bare prefix",
+			httpPatterns: []string{
+				"GET /v1/admin",
+				"GET /v1/admin/**",
+			},
+			probes: map[string]string{
+				"/v1/admin":   "GET /v1/admin",
+				"/v1/admin/x": "GET /v1/admin/**",
+			},
+		},
+		{
+			desc: "single wildcard is not shadowed by child trailing double wildcard on bare prefix",
+			httpPatterns: []string{
+				"GET /v1/{name}",
+				"GET /v1/{name}/**",
+				"GET /v1/{name}/**:act",
+			},
+			probes: map[string]string{
+				"/v1/foo:act":     "GET /v1/{name=*}/**:act",
+				"/v1/foo/bar:act": "GET /v1/{name=*}/**:act",
+				"/v1/foo":         "GET /v1/{name=*}",
+				"/v1/foo/bar":     "GET /v1/{name=*}/**",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			methods := &MethodSlice{}
+			for _, hp := range tc.httpPatterns {
+				httpMethod, uriTemplate := parsePattern(hp)
+				u, err := ParseUriTemplate(uriTemplate)
+				if err != nil {
+					t.Fatalf("ParseUriTemplate(%q) failed: %v", uriTemplate, err)
+				}
+				methods.AppendMethod(&Method{
+					Pattern: &Pattern{
+						HttpMethod:  httpMethod,
+						UriTemplate: u,
+					},
+				})
+			}
+
+			if err := Sort(methods); err != nil {
+				t.Fatalf("Sort failed: %v", err)
+			}
+
+			for _, disallowColon := range []bool{false, true} {
+				for probePath, wantMatched := range tc.probes {
+					var firstMatched string
+					for _, m := range *methods {
+						re := regexp.MustCompile(m.UriTemplate.Regex(disallowColon))
+						if re.MatchString(probePath) {
+							firstMatched = fmt.Sprintf("%s %s", m.HttpMethod, m.UriTemplate.ExactMatchString(false))
+							break
+						}
+					}
+					if firstMatched != wantMatched {
+						t.Errorf("disallowColon=%v path=%q: got %q, want %q", disallowColon, probePath, firstMatched, wantMatched)
+					}
+				}
+			}
+		})
+	}
+}
